@@ -25,6 +25,23 @@ const AUTHENTICATION_ERROR = new Error(
   "Authentication error: Run `raspbberry-home-monitor --setup --plugin balay-dishwasher to authenticate"
 );
 
+/**
+ * Home Connect sends a KEEP-ALIVE event every 55s. Without any event for this
+ * long, the connection is silently dead (e.g. after a network drop) and
+ * EventSource would wait on it forever, so restart the stream.
+ */
+const STREAM_IDLE_TIMEOUT = 2 * 60_000;
+
+const STREAM_EVENTS = [
+  "open",
+  "KEEP-ALIVE",
+  "STATUS",
+  "NOTIFY",
+  "EVENT",
+  "CONNECTED",
+  "DISCONNECTED",
+] as const;
+
 // hack to make this a singleton
 let instance: BalayDishwasher | undefined;
 
@@ -40,6 +57,7 @@ export class BalayDishwasher extends AbstractPlugin<
   private haId: string | undefined;
   private state: DishwasherState | undefined;
   private eventSource: EventSource | undefined;
+  private idleTimer: NodeJS.Timeout | undefined;
 
   constructor() {
     if (instance) {
@@ -247,7 +265,15 @@ export class BalayDishwasher extends AbstractPlugin<
     }
 
     this.haId = dishwasher.haId;
+    this.state = { name: dishwasher.name, ...(await this.fetchStatus()) };
+  }
 
+  /**
+   * Reads the current door/operation state and active program from the API
+   */
+  private async fetchStatus(): Promise<
+    Pick<DishwasherState, "door_state" | "operation_state" | "active_program">
+  > {
     const status = this.processStatus(
       await this.get(`/api/homeappliances/${this.haId}/status`)
     );
@@ -257,19 +283,31 @@ export class BalayDishwasher extends AbstractPlugin<
         ? await this.get(`/api/homeappliances/${this.haId}/programs/active`)
         : undefined;
 
-    this.state = {
-      name: dishwasher.name,
-      door_state: status.door_state,
-      operation_state: status.operation_state,
-      active_program: program?.key,
-    };
+    return { ...status, active_program: program?.key };
   }
 
-  private async startEventStream() {
+  /**
+   * The event stream only sends changes, so any event missed while it was
+   * down (or the appliance was offline) would leave a stale state, e.g. a
+   * program reported running for hours after it ended. Re-read it instead.
+   */
+  private async resyncState() {
+    try {
+      const status = await this.fetchStatus();
+
+      if (this.state) {
+        Object.assign(this.state, status);
+      }
+    } catch (error) {
+      this.logger.warn("Failed to resync dishwasher state", { error });
+    }
+  }
+
+  private startEventStream() {
     this.eventSource = new EventSource(
       `${this.baseUrl}/api/homeappliances/${this.haId}/events`,
       {
-        // No HTTP_TIMEOUT: this is a long-lived stream, EventSource reconnects on its own
+        // No HTTP_TIMEOUT: this is a long-lived stream, see STREAM_IDLE_TIMEOUT
         fetch: async (input, init) =>
           fetch(input, {
             ...init,
@@ -281,6 +319,28 @@ export class BalayDishwasher extends AbstractPlugin<
       }
     );
 
+    this.resetIdleTimer();
+
+    for (const type of STREAM_EVENTS) {
+      this.eventSource.addEventListener(type, () => this.resetIdleTimer());
+    }
+
+    // Fired on every (re)connection, including the first one
+    this.eventSource.addEventListener("open", () => {
+      void this.resyncState();
+    });
+
+    this.eventSource.addEventListener("CONNECTED", () => {
+      void this.resyncState();
+    });
+
+    // The appliance went offline: whatever it was doing, it can't report it
+    this.eventSource.addEventListener("DISCONNECTED", () => {
+      if (this.state) {
+        this.state.operation_state = undefined;
+      }
+    });
+
     this.eventSource.addEventListener("STATUS", (event) => {
       this.processEvent(JSON.parse(event.data) as HomeConnectEventData);
     });
@@ -288,6 +348,19 @@ export class BalayDishwasher extends AbstractPlugin<
     this.eventSource.addEventListener("NOTIFY", (event) => {
       this.processEvent(JSON.parse(event.data) as HomeConnectEventData);
     });
+  }
+
+  private resetIdleTimer() {
+    clearTimeout(this.idleTimer);
+
+    this.idleTimer = setTimeout(() => {
+      this.logger.warn("Dishwasher event stream is idle, reconnecting");
+      this.eventSource?.close();
+      this.startEventStream();
+    }, STREAM_IDLE_TIMEOUT);
+
+    // Don't keep the process alive just for this
+    this.idleTimer.unref();
   }
 
   private processEvent(event: HomeConnectEventData) {
@@ -354,6 +427,8 @@ export class BalayDishwasher extends AbstractPlugin<
   }
 
   async stop() {
+    clearTimeout(this.idleTimer);
+
     if (this.eventSource) {
       this.eventSource.close();
     }
