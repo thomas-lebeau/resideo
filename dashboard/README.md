@@ -70,9 +70,9 @@ When `dashboard/` changes on `main`, or when the workflow is run manually, it de
 production with the pinned Vercel CLI from `devDependencies`: `vercel pull` → `vercel build --prod`
 → smoke test → `vercel deploy --prebuilt --prod`. Pull requests are tested but not deployed. A run
 whose dashboard revision is no longer the latest on `main` (for example a re-run of an old commit)
-doesn't deploy. It is checked before joining the deploy queue and again just before deploying
-(`.github/scripts/dashboard-is-latest.sh`), so it can't roll production back or displace a newer
-pending deploy.
+doesn't deploy. The revision is checked before joining the deploy group and again just before
+deploying (`.github/scripts/dashboard-is-latest.sh`). A new run entering the deploy group cancels
+the in-progress deployment rather than waiting for it to finish.
 
 On Vercel, every file in `api/` becomes a function, so `api/query.ts` only adapts the handler in
 `server/`. `tsconfig.json` sets `rewriteRelativeImportExtensions`, because the function is compiled
