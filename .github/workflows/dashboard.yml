@@ -96,10 +96,11 @@ jobs:
     needs: [test, latest]
     if: needs.latest.outputs.deploy == 'true'
     runs-on: ubuntu-latest
-    # Never cancel a production deploy half-way; queue the next one instead.
+    # A new main run supersedes an in-progress deployment instead of waiting behind it.
+    # The freshness check below still prevents an outdated run from being promoted.
     concurrency:
       group: dashboard-deploy
-      cancel-in-progress: false
+      cancel-in-progress: true
     env:
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
