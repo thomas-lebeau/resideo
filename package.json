@@ -21,7 +21,7 @@
     "dotenv": "17.2.3",
     "eventsource": "^4.1.0",
     "fast-speedtest-api": "^0.3.2",
-    "glob": "^13.0.0",
+    "glob": "^14.0.6",
     "node-dht-sensor": "^0.5.5",
     "semver": "^7.8.6",
     "source-map-support": "^0.5.21",
