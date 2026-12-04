@@ -307,8 +307,12 @@ export class BalayDishwasher extends AbstractPlugin<
       // A newer resync started meanwhile: its snapshot is fresher
       if (!this.state || generation !== this.resyncGeneration) return;
 
-      // The snapshot only reads the program for the operation state it saw
-      if (this.changedSinceResync.has("operation_state")) {
+      // The snapshot only reads the program when it saw one running or paused:
+      // its lack of one says nothing once an event changed the operation state
+      if (
+        this.changedSinceResync.has("operation_state") &&
+        snapshot.active_program === undefined
+      ) {
         this.changedSinceResync.add("active_program");
       }
 

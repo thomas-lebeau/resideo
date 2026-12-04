@@ -242,6 +242,28 @@ describe("BalayDishwasher", () => {
     assert.equal(plugin.processState(plugin.state!).active_program, "eco50");
   });
 
+  test("resyncState applies the fetched program when the cycle resumes during the fetch", async (t) => {
+    const plugin = createPlugin({
+      name: "Dishwasher",
+      door_state: DOOR_CLOSED,
+      operation_state: PAUSE,
+      active_program: undefined,
+    });
+    plugin.haId = "ha-id";
+    t.mock.method(plugin, "get", async (endpoint: string) => {
+      if (!endpoint.endsWith("/programs/active")) {
+        return statusResponse(PAUSE, DOOR_CLOSED);
+      }
+      plugin.processEvent({ items: [{ key: OPERATION_STATE, value: RUN }] });
+      return { key: "Dishcare.Dishwasher.Program.Eco50" };
+    });
+
+    await plugin.resyncState();
+
+    assert.equal(plugin.state?.operation_state, RUN);
+    assert.equal(plugin.processState(plugin.state!).active_program, "eco50");
+  });
+
   test("resyncState keeps the current state when the API fails", async (t) => {
     const state = {
       name: "Dishwasher",
