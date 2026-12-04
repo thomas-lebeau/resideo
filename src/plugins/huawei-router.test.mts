@@ -250,6 +250,27 @@ describe("HuaweiRouter", () => {
     assert.deepEqual(plugin.buildLanDevices(devices, leases), []);
   });
 
+  test("does not match a lease by IP when its MAC belongs to another device", () => {
+    const plugin = new HuaweiRouter() as unknown as Internals;
+    const devices = plugin.parseLanDevices([
+      'new USERDevice("domain","192.168.1.30","22:33:44:55:66:77","LAN1","IPv4","PC","Offline","Ethernet","0","old-laptop","1","1","Computer","","","0")',
+      'new USERDevice("domain","192.168.1.31","00:50:56:00:00:01","LAN1","IPv4","PC","Online","Ethernet","0","desktop","1","1","Computer","","","0")',
+    ].join("\n"));
+    const leases = plugin.parseDhcpLeases([
+      'new DHCPInfo("lease","phone","192.168.1.30","11:22:33:44:55:66","900","Phone","LAN","DHCP")',
+      'new DHCPInfo("lease","tablet","192.168.1.31","00:50:56:00:00:02","900","Pad","LAN","DHCP")',
+    ].join("\n"));
+    const merged = plugin.buildLanDevices(devices, leases);
+    assert.deepEqual(
+      merged.map((device) => [device.name, device.mac_address, device.lease_time_remaining]),
+      [
+        ["desktop", "00:50:56:00:00:01", undefined],
+        ["phone", "11:22:33:44:55:66", 900],
+        ["tablet", "00:50:56:00:00:02", 900],
+      ]
+    );
+  });
+
   test("fills missing inventory identity fields from the matched DHCP lease", () => {
     const plugin = new HuaweiRouter() as unknown as Internals;
     const devices = plugin.parseLanDevices('new USERDevice("domain","192.168.1.25","","LAN1","IPv4","PC","Online","Ethernet","0","","1","1","Computer","","","3600")');

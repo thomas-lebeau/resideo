@@ -388,9 +388,13 @@ export class HuaweiRouter extends AbstractPlugin<
     const result: LanDevice[] = [];
 
     for (const device of devices) {
+      const ipLease = device.ipAddress ? byIp.get(normalize(device.ipAddress)) : undefined;
+      // A MAC match was already tried, so an IP match whose lease has a MAC
+      // only belongs to this device if the device itself has no MAC: the IP
+      // may since have been handed out to another device.
       const lease =
         (device.macAddress ? byMac.get(normalize(device.macAddress)) : undefined) ??
-        (device.ipAddress ? byIp.get(normalize(device.ipAddress)) : undefined);
+        (ipLease && (!device.macAddress || !ipLease.macAddress) ? ipLease : undefined);
       // Consume the lease even for offline devices, so the DHCP-only pass
       // below does not report them again from a lease that outlived them.
       if (lease) consumed.add(lease);
