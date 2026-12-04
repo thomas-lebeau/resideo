@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "24.10.1",
+    "@types/node": "26.6.11",
     "@types/node-dht-sensor": "^0.4.2",
     "@types/semver": "^7.8.0",
     "esbuild": "^0.28.2",
