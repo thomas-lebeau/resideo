@@ -365,9 +365,11 @@ export class HuaweiRouter extends AbstractPlugin<
     // Multicast and locally administered addresses cannot reliably identify a vendor.
     if ((firstOctet & 0x03) !== 0) return undefined;
     const registry = ouiData as Record<string, string>;
-    return registry[mac.slice(0, 9)] ??
+    // Registry entries hold the organization name followed by its postal address.
+    const entry = registry[mac.slice(0, 9)] ??
       registry[mac.slice(0, 7)] ??
       registry[mac.slice(0, 6)];
+    return entry?.split("\n")[0];
   }
 
   private buildLanDevices(devices: RawLanDevice[], leases: RawDhcpLease[]): LanDevice[] {
