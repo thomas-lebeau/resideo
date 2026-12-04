@@ -400,6 +400,7 @@ export class HuaweiRouter extends AbstractPlugin<
         device.macAddress ||
         device.domain;
       if (!name) continue;
+      const manufacturer = this.getManufacturer(device.macAddress);
       const leaseTime = lease?.remainingTime || device.leaseTimeRemaining;
       const numericLeaseTime = leaseTime && /^[0-9]+$/.test(leaseTime) ? Number(leaseTime) : undefined;
       result.push({
@@ -408,9 +409,7 @@ export class HuaweiRouter extends AbstractPlugin<
         ...(device.ipAddress ? { ip_address: device.ipAddress } : {}),
         ...(device.macAddress ? { mac_address: device.macAddress } : {}),
         ...(device.hostName ? { hostname: device.hostName } : {}),
-        ...(device.macAddress && this.getManufacturer(device.macAddress)
-          ? { manufacturer: this.getManufacturer(device.macAddress) }
-          : {}),
+        ...(manufacturer ? { manufacturer } : {}),
         ...(device.devStatus ? { status: device.devStatus } : {}),
         ...(device.port ? { port: device.port } : {}),
         ...(device.ipType ? { ip_type: device.ipType } : {}),
@@ -444,6 +443,7 @@ export class HuaweiRouter extends AbstractPlugin<
         lease.macAddress ||
         lease.domain;
       if (!name) continue;
+      const manufacturer = this.getManufacturer(lease.macAddress);
       const numericLeaseTime = lease.remainingTime && /^[0-9]+$/.test(lease.remainingTime) ? Number(lease.remainingTime) : undefined;
       result.push({
         type: "lan_device",
@@ -451,9 +451,7 @@ export class HuaweiRouter extends AbstractPlugin<
         ...(lease.ipAddress ? { ip_address: lease.ipAddress } : {}),
         ...(lease.macAddress ? { mac_address: lease.macAddress } : {}),
         ...(lease.name ? { hostname: lease.name } : {}),
-        ...(lease.macAddress && this.getManufacturer(lease.macAddress)
-          ? { manufacturer: this.getManufacturer(lease.macAddress) }
-          : {}),
+        ...(manufacturer ? { manufacturer } : {}),
         ...(lease.remainingTime && (numericLeaseTime !== undefined ? numericLeaseTime > 0 : true)
           ? { lease_time_remaining: numericLeaseTime ?? lease.remainingTime }
           : {}),
