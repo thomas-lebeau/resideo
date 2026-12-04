@@ -18,3 +18,8 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Stay on undici 5.x: newer majors raise the minimum Node version, and the
+      # armv7/arm64 releases are built and run on Node 18 (see scripts/build.mjs).
+      - dependency-name: "undici"
+        update-types: ["version-update:semver-major"]
