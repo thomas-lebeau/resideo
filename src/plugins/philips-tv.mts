@@ -185,13 +185,13 @@ export class PhilipsTV extends AbstractPlugin<PhilipsTVDevice, typeof CONFIG> {
   }
 
   async run(): Promise<PhilipsTVDevice> {
-    const [powerState, volume, ambilightMode] = await Promise.all([
-      this.getPowerState(),
-      this.getVolume(),
-      this.getAmbilightMode(),
-    ]);
-
+    const powerState = await this.getPowerState();
     const isOn = powerState === "On";
+
+    // The TV can keep answering in standby, with the last volume it had
+    const [volume, ambilightMode] = isOn
+      ? await Promise.all([this.getVolume(), this.getAmbilightMode()])
+      : [];
 
     return {
       type: "philips_tv",
