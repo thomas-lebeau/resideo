@@ -61,7 +61,7 @@ export class BalayDishwasher extends AbstractPlugin<
   /** Bumped by each resync, so an older one that finishes last is dropped */
   private resyncGeneration = 0;
   /** State fields that events changed since the latest resync started */
-  private changedSinceResync = new Set<string>();
+  private changedSinceResync = new Set<keyof DishwasherState>();
 
   constructor() {
     if (instance) {
@@ -269,27 +269,45 @@ export class BalayDishwasher extends AbstractPlugin<
     }
 
     this.haId = dishwasher.haId;
-    this.state = { name: dishwasher.name, ...(await this.fetchStatus()) };
+    this.state = {
+      name: dishwasher.name,
+      active_program: undefined,
+      ...(await this.fetchStatus()),
+    };
   }
 
   /**
-   * Reads the current door/operation state and active program from the API
+   * Reads the current door/operation state and active program from the API.
+   * The program is left out when it can't be read.
    */
   private async fetchStatus(): Promise<
-    Pick<DishwasherState, "door_state" | "operation_state" | "active_program">
+    Pick<DishwasherState, "door_state" | "operation_state"> &
+      Partial<Pick<DishwasherState, "active_program">>
   > {
     const status = this.processStatus(
       await this.get(`/api/homeappliances/${this.haId}/status`)
     );
 
     // A paused program is still active, and is reported again once it resumes
-    const program =
-      status.operation_state === OPERATION_STATE.RUN ||
-      status.operation_state === OPERATION_STATE.PAUSE
-        ? await this.get(`/api/homeappliances/${this.haId}/programs/active`)
-        : undefined;
+    if (
+      status.operation_state !== OPERATION_STATE.RUN &&
+      status.operation_state !== OPERATION_STATE.PAUSE
+    ) {
+      return { ...status, active_program: undefined };
+    }
 
-    return { ...status, active_program: program?.key };
+    try {
+      const program = await this.get(
+        `/api/homeappliances/${this.haId}/programs/active`
+      );
+      return { ...status, active_program: program.key };
+    } catch (error) {
+      // e.g. the program ended between both calls: the status still holds
+      this.logger.warn("Failed to read the dishwasher's active program", {
+        error,
+      });
+      return status;
+    }
   }
 
   /**
@@ -321,7 +339,8 @@ export class BalayDishwasher extends AbstractPlugin<
         this.state,
         Object.fromEntries(
           Object.entries(snapshot).filter(
-            ([field]) => !this.changedSinceResync.has(field)
+            ([field]) =>
+              !this.changedSinceResync.has(field as keyof DishwasherState)
           )
         )
       );

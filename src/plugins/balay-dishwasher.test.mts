@@ -264,6 +264,28 @@ describe("BalayDishwasher", () => {
     assert.equal(plugin.processState(plugin.state!).active_program, "eco50");
   });
 
+  test("resyncState applies the status when only the program can't be read", async (t) => {
+    const plugin = createPlugin({
+      name: "Dishwasher",
+      door_state: DOOR_CLOSED,
+      operation_state: READY,
+      active_program: "Dishcare.Dishwasher.Program.Eco50",
+    });
+    plugin.haId = "ha-id";
+    t.mock.method(plugin, "get", async (endpoint: string) => {
+      if (endpoint.endsWith("/programs/active")) {
+        throw new Error("NoProgramActive");
+      }
+      return statusResponse(PAUSE, DOOR_OPEN);
+    });
+
+    await plugin.resyncState();
+
+    assert.equal(plugin.state?.operation_state, PAUSE);
+    assert.equal(plugin.state?.door_state, DOOR_OPEN);
+    assert.equal(plugin.state?.active_program, "Dishcare.Dishwasher.Program.Eco50");
+  });
+
   test("resyncState keeps the current state when the API fails", async (t) => {
     const state = {
       name: "Dishwasher",
