@@ -282,8 +282,10 @@ export class BalayDishwasher extends AbstractPlugin<
       await this.get(`/api/homeappliances/${this.haId}/status`)
     );
 
+    // A paused program is still active, and is reported again once it resumes
     const program =
-      status.operation_state === OPERATION_STATE.RUN
+      status.operation_state === OPERATION_STATE.RUN ||
+      status.operation_state === OPERATION_STATE.PAUSE
         ? await this.get(`/api/homeappliances/${this.haId}/programs/active`)
         : undefined;
 

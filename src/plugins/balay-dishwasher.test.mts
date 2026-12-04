@@ -28,6 +28,7 @@ const DOOR_OPEN = "BSH.Common.EnumType.DoorState.Open";
 const DOOR_CLOSED = "BSH.Common.EnumType.DoorState.Closed";
 const RUN = "BSH.Common.EnumType.OperationState.Run";
 const READY = "BSH.Common.EnumType.OperationState.Ready";
+const PAUSE = "BSH.Common.EnumType.OperationState.Pause";
 
 function statusResponse(operationState: string, doorState: string) {
   return {
@@ -176,6 +177,49 @@ describe("BalayDishwasher", () => {
 
     assert.equal(plugin.state?.operation_state, RUN);
     assert.equal(plugin.state?.active_program, "Dishcare.Dishwasher.Program.Eco50");
+  });
+
+  test("resyncState keeps the active program of a paused cycle", async (t) => {
+    const plugin = createPlugin({
+      name: "Dishwasher",
+      door_state: DOOR_CLOSED,
+      operation_state: RUN,
+      active_program: "Dishcare.Dishwasher.Program.Eco50",
+    });
+    plugin.haId = "ha-id";
+    t.mock.method(plugin, "get", async (endpoint: string) =>
+      endpoint.endsWith("/programs/active")
+        ? { key: "Dishcare.Dishwasher.Program.Eco50" }
+        : statusResponse(PAUSE, DOOR_CLOSED)
+    );
+
+    await plugin.resyncState();
+    // The cycle resumes: only the operation state changes
+    plugin.processEvent({ items: [{ key: OPERATION_STATE, value: RUN }] });
+
+    assert.equal(plugin.processState(plugin.state!).active_program, "eco50");
+  });
+
+  test("resyncState keeps the active program when the cycle resumes during the fetch", async (t) => {
+    const plugin = createPlugin({
+      name: "Dishwasher",
+      door_state: DOOR_CLOSED,
+      operation_state: PAUSE,
+      active_program: "Dishcare.Dishwasher.Program.Eco50",
+    });
+    plugin.haId = "ha-id";
+    t.mock.method(plugin, "get", async (endpoint: string) => {
+      if (endpoint.endsWith("/programs/active")) {
+        return { key: "Dishcare.Dishwasher.Program.Eco50" };
+      }
+      plugin.processEvent({ items: [{ key: OPERATION_STATE, value: RUN }] });
+      return statusResponse(PAUSE, DOOR_CLOSED);
+    });
+
+    await plugin.resyncState();
+
+    assert.equal(plugin.state?.operation_state, RUN);
+    assert.equal(plugin.processState(plugin.state!).active_program, "eco50");
   });
 
   test("resyncState keeps the current state when the API fails", async (t) => {
