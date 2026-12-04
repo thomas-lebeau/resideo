@@ -214,6 +214,26 @@ describe("BalayDishwasher", () => {
     assert.equal(plugin.state?.operation_state, RUN);
   });
 
+  test("resyncState still applies the fields that an event during the fetch left alone", async (t) => {
+    const plugin = createPlugin({
+      name: "Dishwasher",
+      door_state: DOOR_CLOSED,
+      operation_state: RUN,
+      active_program: "Dishcare.Dishwasher.Program.Eco50",
+    });
+    plugin.haId = "ha-id";
+    t.mock.method(plugin, "get", async () => {
+      plugin.processEvent({ items: [{ key: DOOR_STATE, value: DOOR_OPEN }] });
+      return statusResponse(READY, DOOR_CLOSED);
+    });
+
+    await plugin.resyncState();
+
+    assert.equal(plugin.state?.door_state, DOOR_OPEN);
+    assert.equal(plugin.state?.operation_state, READY);
+    assert.equal(plugin.state?.active_program, undefined);
+  });
+
   test("resyncState drops an older resync that finishes last", async (t) => {
     const plugin = createPlugin({
       name: "Dishwasher",

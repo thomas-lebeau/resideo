@@ -58,8 +58,10 @@ export class BalayDishwasher extends AbstractPlugin<
   private state: DishwasherState | undefined;
   private eventSource: EventSource | undefined;
   private idleTimer: NodeJS.Timeout | undefined;
-  /** Bumped on every state change, so a resync can tell its snapshot is stale */
-  private stateVersion = 0;
+  /** Bumped by each resync, so an older one that finishes last is dropped */
+  private resyncGeneration = 0;
+  /** State fields that events changed since the latest resync started */
+  private changedSinceResync = new Set<string>();
 
   constructor() {
     if (instance) {
@@ -294,15 +296,24 @@ export class BalayDishwasher extends AbstractPlugin<
    * program reported running for hours after it ended. Re-read it instead.
    */
   private async resyncState() {
-    const version = ++this.stateVersion;
+    const generation = ++this.resyncGeneration;
+    this.changedSinceResync.clear();
 
     try {
-      const status = await this.fetchStatus();
+      const snapshot = await this.fetchStatus();
 
-      // An event or a newer resync changed the state meanwhile: it is fresher
-      if (this.state && version === this.stateVersion) {
-        Object.assign(this.state, status);
-      }
+      // A newer resync started meanwhile: its snapshot is fresher
+      if (!this.state || generation !== this.resyncGeneration) return;
+
+      // Keep the fields that events changed during the fetch: they are fresher
+      Object.assign(
+        this.state,
+        Object.fromEntries(
+          Object.entries(snapshot).filter(
+            ([field]) => !this.changedSinceResync.has(field)
+          )
+        )
+      );
     } catch (error) {
       this.logger.warn("Failed to resync dishwasher state", { error });
     }
@@ -343,7 +354,7 @@ export class BalayDishwasher extends AbstractPlugin<
     this.eventSource.addEventListener("DISCONNECTED", () => {
       if (this.state) {
         this.state.operation_state = undefined;
-        this.stateVersion++;
+        this.changedSinceResync.add("operation_state");
       }
     });
 
@@ -376,24 +387,25 @@ export class BalayDishwasher extends AbstractPlugin<
       switch (item.key) {
         case STATUS.OPERATION_STATE:
           this.state.operation_state = item.value;
+          this.changedSinceResync.add("operation_state");
           break;
         case STATUS.DOOR_STATE:
           this.state.door_state = item.value;
+          this.changedSinceResync.add("door_state");
           break;
         case STATUS.POWER_STATE:
           this.state.power_state = item.value;
+          this.changedSinceResync.add("power_state");
           break;
         case NOTIFICATIONS.HALF_LOAD:
           this.state.half_load = item.value;
+          this.changedSinceResync.add("half_load");
           break;
         case NOTIFICATIONS.ACTIVE_PROGRAM:
           this.state.active_program = item.value;
+          this.changedSinceResync.add("active_program");
           break;
-        default:
-          continue;
       }
-
-      this.stateVersion++;
     }
   }
 
