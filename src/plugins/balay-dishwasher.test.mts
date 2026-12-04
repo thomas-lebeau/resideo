@@ -29,6 +29,15 @@ const DOOR_CLOSED = "BSH.Common.EnumType.DoorState.Closed";
 const RUN = "BSH.Common.EnumType.OperationState.Run";
 const READY = "BSH.Common.EnumType.OperationState.Ready";
 
+function statusResponse(operationState: string, doorState: string) {
+  return {
+    status: [
+      { key: OPERATION_STATE, value: operationState },
+      { key: DOOR_STATE, value: doorState },
+    ],
+  };
+}
+
 function createPlugin(state?: State) {
   const plugin = new BalayDishwasher() as unknown as Internals;
   plugin.state = state;
@@ -122,7 +131,7 @@ describe("BalayDishwasher", () => {
     );
   });
 
-  test("resyncState replaces a stale running state with the API's", async () => {
+  test("resyncState replaces a stale running state with the API's", async (t) => {
     const plugin = createPlugin({
       name: "Dishwasher",
       door_state: DOOR_CLOSED,
@@ -132,15 +141,10 @@ describe("BalayDishwasher", () => {
     });
     plugin.haId = "ha-id";
     const requested: string[] = [];
-    plugin.get = async (endpoint) => {
+    t.mock.method(plugin, "get", async (endpoint: string) => {
       requested.push(endpoint);
-      return {
-        status: [
-          { key: OPERATION_STATE, value: READY },
-          { key: DOOR_STATE, value: DOOR_OPEN },
-        ],
-      };
-    };
+      return statusResponse(READY, DOOR_OPEN);
+    });
 
     await plugin.resyncState();
 
@@ -154,7 +158,7 @@ describe("BalayDishwasher", () => {
     });
   });
 
-  test("resyncState fetches the active program when running", async () => {
+  test("resyncState fetches the active program when running", async (t) => {
     const plugin = createPlugin({
       name: "Dishwasher",
       door_state: DOOR_CLOSED,
@@ -162,15 +166,11 @@ describe("BalayDishwasher", () => {
       active_program: undefined,
     });
     plugin.haId = "ha-id";
-    plugin.get = async (endpoint) =>
+    t.mock.method(plugin, "get", async (endpoint: string) =>
       endpoint.endsWith("/programs/active")
         ? { key: "Dishcare.Dishwasher.Program.Eco50" }
-        : {
-            status: [
-              { key: OPERATION_STATE, value: RUN },
-              { key: DOOR_STATE, value: DOOR_CLOSED },
-            ],
-          };
+        : statusResponse(RUN, DOOR_CLOSED)
+    );
 
     await plugin.resyncState();
 
@@ -178,7 +178,7 @@ describe("BalayDishwasher", () => {
     assert.equal(plugin.state?.active_program, "Dishcare.Dishwasher.Program.Eco50");
   });
 
-  test("resyncState keeps the current state when the API fails", async () => {
+  test("resyncState keeps the current state when the API fails", async (t) => {
     const state = {
       name: "Dishwasher",
       door_state: DOOR_CLOSED,
@@ -186,13 +186,57 @@ describe("BalayDishwasher", () => {
       active_program: undefined,
     };
     const plugin = createPlugin({ ...state });
-    plugin.get = async () => {
+    plugin.haId = "ha-id";
+    t.mock.method(plugin, "get", async () => {
       throw new Error("offline");
-    };
+    });
 
     await plugin.resyncState();
 
     assert.deepEqual(plugin.state, state);
+  });
+
+  test("resyncState keeps an event that arrives while it fetches", async (t) => {
+    const plugin = createPlugin({
+      name: "Dishwasher",
+      door_state: DOOR_CLOSED,
+      operation_state: READY,
+      active_program: undefined,
+    });
+    plugin.haId = "ha-id";
+    t.mock.method(plugin, "get", async () => {
+      plugin.processEvent({ items: [{ key: OPERATION_STATE, value: RUN }] });
+      return statusResponse(READY, DOOR_CLOSED);
+    });
+
+    await plugin.resyncState();
+
+    assert.equal(plugin.state?.operation_state, RUN);
+  });
+
+  test("resyncState drops an older resync that finishes last", async (t) => {
+    const plugin = createPlugin({
+      name: "Dishwasher",
+      door_state: DOOR_CLOSED,
+      operation_state: RUN,
+      active_program: undefined,
+    });
+    plugin.haId = "ha-id";
+    const responses = [
+      Promise.withResolvers<unknown>(),
+      Promise.withResolvers<unknown>(),
+    ];
+    let calls = 0;
+    t.mock.method(plugin, "get", () => responses[calls++]!.promise);
+
+    const older = plugin.resyncState();
+    const newer = plugin.resyncState();
+    responses[1]!.resolve(statusResponse(READY, DOOR_OPEN));
+    await newer;
+    responses[0]!.resolve(statusResponse(READY, DOOR_CLOSED));
+    await older;
+
+    assert.equal(plugin.state?.door_state, DOOR_OPEN);
   });
 
   test("restarts the event stream once it has been idle for 2 minutes", async (t) => {
@@ -200,10 +244,12 @@ describe("BalayDishwasher", () => {
 
     const plugin = createPlugin();
     const close = mock.fn();
-    const startEventStream = mock.fn();
     plugin.eventSource = { close };
-    plugin.startEventStream = startEventStream;
-    t.after(() => plugin.stop());
+    const startEventStream = t.mock.method(plugin, "startEventStream", () => {});
+    t.after(async () => {
+      await plugin.stop();
+      plugin.eventSource = undefined;
+    });
 
     plugin.resetIdleTimer();
     t.mock.timers.tick(119_999);

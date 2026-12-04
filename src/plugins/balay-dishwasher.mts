@@ -58,6 +58,8 @@ export class BalayDishwasher extends AbstractPlugin<
   private state: DishwasherState | undefined;
   private eventSource: EventSource | undefined;
   private idleTimer: NodeJS.Timeout | undefined;
+  /** Bumped on every state change, so a resync can tell its snapshot is stale */
+  private stateVersion = 0;
 
   constructor() {
     if (instance) {
@@ -292,10 +294,13 @@ export class BalayDishwasher extends AbstractPlugin<
    * program reported running for hours after it ended. Re-read it instead.
    */
   private async resyncState() {
+    const version = ++this.stateVersion;
+
     try {
       const status = await this.fetchStatus();
 
-      if (this.state) {
+      // An event or a newer resync changed the state meanwhile: it is fresher
+      if (this.state && version === this.stateVersion) {
         Object.assign(this.state, status);
       }
     } catch (error) {
@@ -338,6 +343,7 @@ export class BalayDishwasher extends AbstractPlugin<
     this.eventSource.addEventListener("DISCONNECTED", () => {
       if (this.state) {
         this.state.operation_state = undefined;
+        this.stateVersion++;
       }
     });
 
@@ -383,7 +389,11 @@ export class BalayDishwasher extends AbstractPlugin<
         case NOTIFICATIONS.ACTIVE_PROGRAM:
           this.state.active_program = item.value;
           break;
+        default:
+          continue;
       }
+
+      this.stateVersion++;
     }
   }
 
