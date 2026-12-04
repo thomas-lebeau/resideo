@@ -313,7 +313,7 @@ describe("HuaweiRouter", () => {
       },
       {
         type: "lan_device",
-        name: "Workstation",
+        name: "desktop",
         ip_address: "192.168.1.20",
         mac_address: "aa:bb:cc:dd:ee:ff",
         hostname: "desktop",
@@ -394,7 +394,8 @@ describe("HuaweiRouter", () => {
 
       const data = await new HuaweiRouter().run();
 
-      assert.deepEqual(data, {
+      assert.ok(Array.isArray(data));
+      assert.deepEqual(data[0], {
         type: "wan_connection",
         name: "2_INTERNET_R_VID_10",
         state: 1,
@@ -405,7 +406,9 @@ describe("HuaweiRouter", () => {
         bytes_received: 1823521274,
         bytes_sent: 791484635,
       });
-      assert.equal(fetchMock.mock.callCount(), 4);
+      // LAN collection still runs after the optical failure
+      assert.equal(data[1]?.type, "lan_device");
+      assert.equal(fetchMock.mock.callCount(), 6);
     });
   }
 
