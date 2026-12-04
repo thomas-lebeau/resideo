@@ -267,6 +267,58 @@ describe("HuaweiRouter", () => {
     assert.equal(opticalRequest.body, "x.X_HW_Token=csrf-token");
   });
 
+  const opticalFailures: Array<[string, () => Promise<Response>]> = [
+    ["an HTTP error", async () => new Response(null, { status: 500 })],
+    ["a rejected request", async () => { throw new Error("network down"); }],
+    [
+      "a failed body read",
+      async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error("connection reset"));
+            },
+          })
+        ),
+    ],
+  ];
+
+  for (const [failure, opticalResponse] of opticalFailures) {
+    test(`run still reports the WAN connection when optical diagnostics fail with ${failure}`, async () => {
+      const fetchMock = mockRouter(
+        new Response(
+          wanListPage(
+            [INTERNET_UP],
+            [
+              wanStats(
+                "InternetGatewayDevice.WANDevice.1.WANConnectionDevice.2.WANIPConnection.1.Stats",
+                "791484635",
+                "1823521274"
+              ),
+            ]
+          )
+        )
+      );
+      // Calls: rand count, login, WAN list, then optical diagnostics
+      fetchMock.mock.mockImplementationOnce(opticalResponse, 3);
+
+      const data = await new HuaweiRouter().run();
+
+      assert.deepEqual(data, {
+        type: "wan_connection",
+        name: "2_INTERNET_R_VID_10",
+        state: 1,
+        ip_address: "5.154.8.114",
+        gateway: "5.154.8.1",
+        dns_servers: ["78.136.107.50", "84.232.73.171"],
+        uptime: 12345,
+        bytes_received: 1823521274,
+        bytes_sent: 791484635,
+      });
+      assert.equal(fetchMock.mock.callCount(), 4);
+    });
+  }
+
   test("run reports a down internet connection", async () => {
     mockRouter(new Response(wanListPage([INTERNET_DOWN])));
 
