@@ -388,29 +388,33 @@ export class HuaweiRouter extends AbstractPlugin<
     const result: LanDevice[] = [];
 
     for (const device of devices) {
-      if (device.devStatus.toLowerCase() !== "online") continue;
       const lease =
         (device.macAddress ? byMac.get(normalize(device.macAddress)) : undefined) ??
         (device.ipAddress ? byIp.get(normalize(device.ipAddress)) : undefined);
+      // Consume the lease even for offline devices, so the DHCP-only pass
+      // below does not report them again from a lease that outlived them.
       if (lease) consumed.add(lease);
-      const normalizedMac = this.normalizeMac(device.macAddress);
+      if (device.devStatus.toLowerCase() !== "online") continue;
+      const ipAddress = device.ipAddress || lease?.ipAddress;
+      const macAddress = device.macAddress || lease?.macAddress;
+      const hostname = device.hostName || lease?.name;
+      const normalizedMac = macAddress ? this.normalizeMac(macAddress) : undefined;
       const name =
         (normalizedMac ? this.deviceNames.get(normalizedMac) : undefined) ||
-        device.hostName ||
-        lease?.name ||
-        device.ipAddress ||
-        device.macAddress ||
+        hostname ||
+        ipAddress ||
+        macAddress ||
         device.domain;
       if (!name) continue;
-      const manufacturer = this.getManufacturer(device.macAddress);
+      const manufacturer = macAddress ? this.getManufacturer(macAddress) : undefined;
       const leaseTime = lease?.remainingTime || device.leaseTimeRemaining;
       const numericLeaseTime = leaseTime && /^[0-9]+$/.test(leaseTime) ? Number(leaseTime) : undefined;
       result.push({
         type: "lan_device",
         name,
-        ...(device.ipAddress ? { ip_address: device.ipAddress } : {}),
-        ...(device.macAddress ? { mac_address: device.macAddress } : {}),
-        ...(device.hostName ? { hostname: device.hostName } : {}),
+        ...(ipAddress ? { ip_address: ipAddress } : {}),
+        ...(macAddress ? { mac_address: macAddress } : {}),
+        ...(hostname ? { hostname } : {}),
         ...(manufacturer ? { manufacturer } : {}),
         ...(device.devStatus ? { status: device.devStatus } : {}),
         ...(device.port ? { port: device.port } : {}),

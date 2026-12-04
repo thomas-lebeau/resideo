@@ -243,6 +243,25 @@ describe("HuaweiRouter", () => {
     assert.deepEqual(plugin.buildLanDevices(devices, []), []);
   });
 
+  test("does not report an offline device again from its unexpired DHCP lease", () => {
+    const plugin = new HuaweiRouter() as unknown as Internals;
+    const devices = plugin.parseLanDevices('new USERDevice("domain","192.168.1.22","22:33:44:55:66:77","LAN1","IPv4","PC","Offline","Ethernet","0","laptop","1","1","Computer","","","900")');
+    const leases = plugin.parseDhcpLeases('new DHCPInfo("lease","laptop","192.168.1.22","22:33:44:55:66:77","900","PC","LAN","DHCP")');
+    assert.deepEqual(plugin.buildLanDevices(devices, leases), []);
+  });
+
+  test("fills missing inventory identity fields from the matched DHCP lease", () => {
+    const plugin = new HuaweiRouter() as unknown as Internals;
+    const devices = plugin.parseLanDevices('new USERDevice("domain","192.168.1.25","","LAN1","IPv4","PC","Online","Ethernet","0","","1","1","Computer","","","3600")');
+    const leases = plugin.parseDhcpLeases('new DHCPInfo("lease","vm","192.168.1.25","00:50:56:aa:bb:cc","1800","PC","LAN","DHCP")');
+    const merged = plugin.buildLanDevices(devices, leases);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].name, "vm");
+    assert.equal(merged[0].hostname, "vm");
+    assert.equal(merged[0].mac_address, "00:50:56:aa:bb:cc");
+    assert.equal(merged[0].manufacturer, "VMware, Inc.");
+  });
+
   test("uses hostname by default and a configured friendly name override", () => {
     process.env.HUAWEI_ROUTER_DEVICE_NAMES = '{"00:50:56:aa:bb:cc":"virtual-machine"}';
     try {
