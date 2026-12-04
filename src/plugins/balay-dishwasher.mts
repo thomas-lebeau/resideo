@@ -25,6 +25,23 @@ const AUTHENTICATION_ERROR = new Error(
   "Authentication error: Run `raspbberry-home-monitor --setup --plugin balay-dishwasher to authenticate"
 );
 
+/**
+ * Home Connect sends a KEEP-ALIVE event every 55s. Without any event for this
+ * long, the connection is silently dead (e.g. after a network drop) and
+ * EventSource would wait on it forever, so restart the stream.
+ */
+const STREAM_IDLE_TIMEOUT = 2 * 60_000;
+
+const STREAM_EVENTS = [
+  "open",
+  "KEEP-ALIVE",
+  "STATUS",
+  "NOTIFY",
+  "EVENT",
+  "CONNECTED",
+  "DISCONNECTED",
+] as const;
+
 // hack to make this a singleton
 let instance: BalayDishwasher | undefined;
 
@@ -40,6 +57,11 @@ export class BalayDishwasher extends AbstractPlugin<
   private haId: string | undefined;
   private state: DishwasherState | undefined;
   private eventSource: EventSource | undefined;
+  private idleTimer: NodeJS.Timeout | undefined;
+  /** Bumped by each resync, so an older one that finishes last is dropped */
+  private resyncGeneration = 0;
+  /** State fields that events changed since the latest resync started */
+  private changedSinceResync = new Set<keyof DishwasherState>();
 
   constructor() {
     if (instance) {
@@ -247,29 +269,91 @@ export class BalayDishwasher extends AbstractPlugin<
     }
 
     this.haId = dishwasher.haId;
+    this.state = {
+      name: dishwasher.name,
+      active_program: undefined,
+      ...(await this.fetchStatus()),
+    };
+  }
 
+  /**
+   * Reads the current door/operation state and active program from the API.
+   * The program is left out when it can't be read.
+   */
+  private async fetchStatus(): Promise<
+    Pick<DishwasherState, "door_state" | "operation_state"> &
+      Partial<Pick<DishwasherState, "active_program">>
+  > {
     const status = this.processStatus(
       await this.get(`/api/homeappliances/${this.haId}/status`)
     );
 
-    const program =
-      status.operation_state === OPERATION_STATE.RUN
-        ? await this.get(`/api/homeappliances/${this.haId}/programs/active`)
-        : undefined;
+    // A paused program is still active, and is reported again once it resumes
+    if (
+      status.operation_state !== OPERATION_STATE.RUN &&
+      status.operation_state !== OPERATION_STATE.PAUSE
+    ) {
+      return { ...status, active_program: undefined };
+    }
 
-    this.state = {
-      name: dishwasher.name,
-      door_state: status.door_state,
-      operation_state: status.operation_state,
-      active_program: program?.key,
-    };
+    try {
+      const program = await this.get(
+        `/api/homeappliances/${this.haId}/programs/active`
+      );
+      return { ...status, active_program: program.key };
+    } catch (error) {
+      // e.g. the program ended between both calls: the status still holds
+      this.logger.warn("Failed to read the dishwasher's active program", {
+        error,
+      });
+      return status;
+    }
   }
 
-  private async startEventStream() {
+  /**
+   * The event stream only sends changes, so any event missed while it was
+   * down (or the appliance was offline) would leave a stale state, e.g. a
+   * program reported running for hours after it ended. Re-read it instead.
+   */
+  private async resyncState() {
+    const generation = ++this.resyncGeneration;
+    this.changedSinceResync.clear();
+
+    try {
+      const snapshot = await this.fetchStatus();
+
+      // A newer resync started meanwhile: its snapshot is fresher
+      if (!this.state || generation !== this.resyncGeneration) return;
+
+      // The snapshot only reads the program when it saw one running or paused:
+      // its lack of one says nothing once an event changed the operation state
+      if (
+        this.changedSinceResync.has("operation_state") &&
+        snapshot.active_program === undefined
+      ) {
+        this.changedSinceResync.add("active_program");
+      }
+
+      // Keep the fields that events changed during the fetch: they are fresher
+      Object.assign(
+        this.state,
+        Object.fromEntries(
+          Object.entries(snapshot).filter(
+            ([field]) =>
+              !this.changedSinceResync.has(field as keyof DishwasherState)
+          )
+        )
+      );
+    } catch (error) {
+      this.logger.warn("Failed to resync dishwasher state", { error });
+    }
+  }
+
+  private startEventStream() {
     this.eventSource = new EventSource(
       `${this.baseUrl}/api/homeappliances/${this.haId}/events`,
       {
-        // No HTTP_TIMEOUT: this is a long-lived stream, EventSource reconnects on its own
+        // No HTTP_TIMEOUT: this is a long-lived stream, see STREAM_IDLE_TIMEOUT
         fetch: async (input, init) =>
           fetch(input, {
             ...init,
@@ -281,6 +365,29 @@ export class BalayDishwasher extends AbstractPlugin<
       }
     );
 
+    this.resetIdleTimer();
+
+    for (const type of STREAM_EVENTS) {
+      this.eventSource.addEventListener(type, () => this.resetIdleTimer());
+    }
+
+    // Fired on every (re)connection, including the first one
+    this.eventSource.addEventListener("open", () => {
+      void this.resyncState();
+    });
+
+    this.eventSource.addEventListener("CONNECTED", () => {
+      void this.resyncState();
+    });
+
+    // The appliance went offline: whatever it was doing, it can't report it
+    this.eventSource.addEventListener("DISCONNECTED", () => {
+      if (this.state) {
+        this.state.operation_state = undefined;
+        this.changedSinceResync.add("operation_state");
+      }
+    });
+
     this.eventSource.addEventListener("STATUS", (event) => {
       this.processEvent(JSON.parse(event.data) as HomeConnectEventData);
     });
@@ -290,6 +397,19 @@ export class BalayDishwasher extends AbstractPlugin<
     });
   }
 
+  private resetIdleTimer() {
+    clearTimeout(this.idleTimer);
+
+    this.idleTimer = setTimeout(() => {
+      this.logger.warn("Dishwasher event stream is idle, reconnecting");
+      this.eventSource?.close();
+      this.startEventStream();
+    }, STREAM_IDLE_TIMEOUT);
+
+    // Don't keep the process alive just for this
+    this.idleTimer.unref();
+  }
+
   private processEvent(event: HomeConnectEventData) {
     if (!this.state) return;
 
@@ -297,18 +417,23 @@ export class BalayDishwasher extends AbstractPlugin<
       switch (item.key) {
         case STATUS.OPERATION_STATE:
           this.state.operation_state = item.value;
+          this.changedSinceResync.add("operation_state");
           break;
         case STATUS.DOOR_STATE:
           this.state.door_state = item.value;
+          this.changedSinceResync.add("door_state");
           break;
         case STATUS.POWER_STATE:
           this.state.power_state = item.value;
+          this.changedSinceResync.add("power_state");
           break;
         case NOTIFICATIONS.HALF_LOAD:
           this.state.half_load = item.value;
+          this.changedSinceResync.add("half_load");
           break;
         case NOTIFICATIONS.ACTIVE_PROGRAM:
           this.state.active_program = item.value;
+          this.changedSinceResync.add("active_program");
           break;
       }
     }
@@ -354,6 +479,8 @@ export class BalayDishwasher extends AbstractPlugin<
   }
 
   async stop() {
+    clearTimeout(this.idleTimer);
+
     if (this.eventSource) {
       this.eventSource.close();
     }
