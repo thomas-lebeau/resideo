@@ -74,7 +74,7 @@ DOWNLOAD_URL="https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download
 
 # Releases published before the arm64 build existed only ship armv7
 if [[ "$ARCHIVE_NAME" == *-linux-arm64.tar.gz ]]; then
-    HTTP_CODE=$(curl -sIL --retry 3 --connect-timeout 10 -o /dev/null -w '%{http_code}' "$DOWNLOAD_URL" || true)
+    HTTP_CODE=$(curl -sIL --retry 3 --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' "$DOWNLOAD_URL" || true)
     if [ "$HTTP_CODE" = "404" ]; then
         ARCHIVE_NAME="${BINARY_NAME}-linux-armv7.tar.gz"
         DOWNLOAD_URL="https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/$ARCHIVE_NAME"
@@ -96,7 +96,6 @@ else
     exit 1
 fi
 
-# Acquire a shared lock so concurrent manual installs and timer updates cannot overlap
 mkdir -p "$INSTALL_DIR"
 TARGET_DIR="$INSTALL_DIR/$DIR_NAME"
 TEMP_FILE=""
@@ -104,13 +103,34 @@ STAGE_DIR=""
 BACKUP_DIR=""
 LOCK_DIR=""
 TEMP_LINK=""
+INSTALL_SUCCEEDED=false
+SERVICE_WAS_ACTIVE=false
 
 cleanup() {
+    trap '' TERM INT
     if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
-        if [ ! -e "$TARGET_DIR" ]; then
-            mv "$BACKUP_DIR" "$TARGET_DIR" 2>/dev/null || true
-        else
+        if [ "$INSTALL_SUCCEEDED" = true ]; then
             rm -rf "$BACKUP_DIR"
+        else
+            echo -e "${YELLOW}Restoring previous installation from backup...${NC}" >&2
+            FAILED_DIR=""
+            if [ -e "$TARGET_DIR" ]; then
+                FAILED_DIR=$(mktemp -d "$INSTALL_DIR/.${DIR_NAME}.failed.XXXXXX" 2>/dev/null || true)
+                if [ -n "$FAILED_DIR" ]; then
+                    rmdir "$FAILED_DIR" 2>/dev/null || true
+                    mv "$TARGET_DIR" "$FAILED_DIR" 2>/dev/null || rm -rf "$TARGET_DIR"
+                else
+                    rm -rf "$TARGET_DIR"
+                fi
+            fi
+            if mv "$BACKUP_DIR" "$TARGET_DIR" 2>/dev/null; then
+                if [ -n "$FAILED_DIR" ] && [ -e "$FAILED_DIR" ]; then
+                    rm -rf "$FAILED_DIR"
+                fi
+                if [ "$SERVICE_WAS_ACTIVE" = true ]; then
+                    systemctl restart "$SERVICE_NAME" 2>/dev/null || true
+                fi
+            fi
         fi
     fi
     if [ -n "$TEMP_FILE" ]; then
@@ -130,6 +150,44 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+echo ""
+echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo -e "${BLUE}  Step 1: Installing Binary${NC}"
+echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+echo ""
+
+# Download and stage completely before acquiring the lock or touching the live installation
+TEMP_FILE=$(mktemp)
+echo -e "${YELLOW}Downloading $ARCHIVE_NAME...${NC}"
+if curl -fL --connect-timeout 15 --max-time 180 -o "$TEMP_FILE" "$DOWNLOAD_URL"; then
+    echo -e "${GREEN}✓ Download complete${NC}"
+else
+    echo -e "${RED}Error: Failed to download archive${NC}"
+    exit 1
+fi
+
+# Extract into a staging directory on the same filesystem so the swap is atomic
+STAGE_DIR=$(mktemp -d "$INSTALL_DIR/.${DIR_NAME}.XXXXXX")
+echo -e "${YELLOW}Extracting archive...${NC}"
+if tar -xzf "$TEMP_FILE" --no-same-owner -C "$STAGE_DIR"; then
+    echo -e "${GREEN}✓ Extraction complete${NC}"
+else
+    echo -e "${RED}Error: Failed to extract archive${NC}"
+    exit 1
+fi
+
+if [ ! -f "$STAGE_DIR/$BINARY_NAME" ]; then
+    echo -e "${RED}Error: Binary $BINARY_NAME not found in archive${NC}"
+    exit 1
+fi
+
+chmod 755 "$STAGE_DIR"
+chmod +x "$STAGE_DIR/$BINARY_NAME"
+
+rm -f "$TEMP_FILE"
+TEMP_FILE=""
+
+# Acquire a shared lock before modifying the live installation, and hold it through restart and unit setup
 LOCK_FILE="$INSTALL_DIR/.${BINARY_NAME}.lock"
 LOCK_WAIT_TIMEOUT=60
 if command -v flock >/dev/null 2>&1; then
@@ -158,39 +216,9 @@ else
     LOCK_DIR="$FALLBACK_LOCK_DIR"
 fi
 
-echo ""
-echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo -e "${BLUE}  Step 1: Installing Binary${NC}"
-echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo ""
-
-# Download archive
-TEMP_FILE=$(mktemp)
-echo -e "${YELLOW}Downloading $ARCHIVE_NAME...${NC}"
-if curl -fL --connect-timeout 15 --max-time 180 -o "$TEMP_FILE" "$DOWNLOAD_URL"; then
-    echo -e "${GREEN}✓ Download complete${NC}"
-else
-    echo -e "${RED}Error: Failed to download archive${NC}"
-    exit 1
+if [ "$IS_ROOT" = true ] && [ -f "/etc/systemd/system/$SERVICE_NAME" ] && systemctl is-active --quiet "$SERVICE_NAME"; then
+    SERVICE_WAS_ACTIVE=true
 fi
-
-# Extract into a staging directory on the same filesystem so the swap is atomic
-STAGE_DIR=$(mktemp -d "$INSTALL_DIR/.${DIR_NAME}.XXXXXX")
-echo -e "${YELLOW}Extracting archive...${NC}"
-if tar -xzf "$TEMP_FILE" --no-same-owner -C "$STAGE_DIR"; then
-    echo -e "${GREEN}✓ Extraction complete${NC}"
-else
-    echo -e "${RED}Error: Failed to extract archive${NC}"
-    exit 1
-fi
-
-if [ ! -f "$STAGE_DIR/$BINARY_NAME" ]; then
-    echo -e "${RED}Error: Binary $BINARY_NAME not found in archive${NC}"
-    exit 1
-fi
-
-chmod 755 "$STAGE_DIR"
-chmod +x "$STAGE_DIR/$BINARY_NAME"
 
 # Atomically replace the live installation
 echo -e "${YELLOW}Installing to $TARGET_DIR...${NC}"
@@ -208,10 +236,6 @@ TEMP_LINK="$INSTALL_DIR/bin/.${BINARY_NAME}.tmp.$$"
 ln -sfn "$TARGET_DIR/$BINARY_NAME" "$TEMP_LINK"
 mv -f "$TEMP_LINK" "$INSTALL_DIR/bin/$BINARY_NAME"
 TEMP_LINK=""
-
-# Clean up downloaded archive now that installation succeeded
-rm -f "$TEMP_FILE"
-TEMP_FILE=""
 
 echo -e "${GREEN}✓ Binary installed successfully${NC}"
 BINARY_PATH="$INSTALL_DIR/bin/$BINARY_NAME"
@@ -242,7 +266,7 @@ if [ "$IS_ROOT" = true ]; then
         echo ""
 
         if [ "$AUTO_YES" = true ]; then
-            if systemctl is-active --quiet "$SERVICE_NAME"; then
+            if [ "$SERVICE_WAS_ACTIVE" = true ]; then
                 echo -e "${YELLOW}Restarting service...${NC}"
                 if systemctl restart "$SERVICE_NAME"; then
                     echo -e "${GREEN}✓ Service restarted successfully${NC}"
@@ -393,5 +417,7 @@ else
     echo "Or test the binary manually:"
     echo -e "  ${GREEN}$BINARY_NAME --help${NC}"
 fi
+
+INSTALL_SUCCEEDED=true
 
 echo ""
