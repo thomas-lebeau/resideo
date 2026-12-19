@@ -21,10 +21,7 @@ export type UpdateOptions = {
   isRoot?: boolean;
   fetchLatestVersion?: () => Promise<string>;
   confirm?: (question: string) => Promise<string>;
-  runInstaller?: (
-    tag: string,
-    options: UpdateCommandOptions
-  ) => Promise<void> | void;
+  execFile?: (file: string, args: string[]) => void;
 };
 
 export function getInstallerUrl(tag: string): string {
@@ -112,7 +109,7 @@ export async function update(options: UpdateOptions = {}) {
     isRoot = process.getuid?.() === 0,
     fetchLatestVersion = getLatestVersion,
     confirm = promptQuestion,
-    runInstaller = runDefaultInstaller,
+    execFile,
   } = options;
 
   const latestVersion = await fetchLatestVersion();
@@ -149,5 +146,8 @@ ${updateCommand}
     logger.info(`Updating from v${currentVersion} to ${latestVersion}...`);
   }
 
-  await runInstaller(latestVersion, commandOptions);
+  await runDefaultInstaller(latestVersion, {
+    ...commandOptions,
+    ...(execFile ? { execFile } : {}),
+  });
 }

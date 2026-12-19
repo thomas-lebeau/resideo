@@ -194,25 +194,35 @@ describe("update", () => {
   test("does nothing when already on the latest version", async () => {
     mock.method(console, "info", () => {});
 
+    const fetchSpy = mock.method(globalThis, "fetch", async () => {
+      throw new Error("should not fetch installer");
+    });
     const confirm = mock.fn(async () => "y");
-    const runInstaller = mock.fn();
+    const execFile = mock.fn();
 
     await update({
       currentVersion: "4.1.0",
       fetchLatestVersion: async () => "v4.1.0",
       confirm,
-      runInstaller,
+      execFile,
     });
 
     assert.equal(confirm.mock.callCount(), 0);
-    assert.equal(runInstaller.mock.callCount(), 0);
+    assert.equal(fetchSpy.mock.callCount(), 0);
+    assert.equal(execFile.mock.callCount(), 0);
   });
 
   test("skips confirmation and runs installer non-interactively with --yes", async () => {
     mock.method(console, "info", () => {});
+    mock.method(
+      globalThis,
+      "fetch",
+      async () => new Response("#!/bin/bash\necho ok\n", { status: 200 })
+    );
 
     const confirm = mock.fn(async () => "n");
-    const runInstaller = mock.fn();
+    let capturedFile = "";
+    let capturedArgs: string[] = [];
 
     await update({
       yes: true,
@@ -220,22 +230,31 @@ describe("update", () => {
       currentVersion: "4.1.0",
       fetchLatestVersion: async () => "v4.2.0",
       confirm,
-      runInstaller,
+      execFile: (file, args) => {
+        capturedFile = file;
+        capturedArgs = args;
+      },
     });
 
     assert.equal(confirm.mock.callCount(), 0);
-    assert.equal(runInstaller.mock.callCount(), 1);
-    assert.deepEqual(runInstaller.mock.calls[0].arguments, [
-      "v4.2.0",
-      { yes: true, isRoot: true },
-    ]);
+    assert.equal(capturedFile, "bash");
+    assert.equal(capturedArgs.length, 2);
+    assert.match(capturedArgs[0], /\/install\.sh$/);
+    assert.equal(capturedArgs[1], "--yes");
+    assert.equal(existsSync(dirname(capturedArgs[0])), false);
   });
 
   test("prompts and runs installer interactively when confirmed", async () => {
     mock.method(console, "info", () => {});
+    mock.method(
+      globalThis,
+      "fetch",
+      async () => new Response("#!/bin/bash\necho ok\n", { status: 200 })
+    );
 
     const confirm = mock.fn(async () => "");
-    const runInstaller = mock.fn();
+    let capturedFile = "";
+    let capturedArgs: string[] = [];
 
     await update({
       yes: false,
@@ -243,22 +262,25 @@ describe("update", () => {
       currentVersion: "4.1.0",
       fetchLatestVersion: async () => "v4.2.0",
       confirm,
-      runInstaller,
+      execFile: (file, args) => {
+        capturedFile = file;
+        capturedArgs = args;
+      },
     });
 
     assert.equal(confirm.mock.callCount(), 1);
-    assert.equal(runInstaller.mock.callCount(), 1);
-    assert.deepEqual(runInstaller.mock.calls[0].arguments, [
-      "v4.2.0",
-      { yes: false, isRoot: false },
-    ]);
+    assert.equal(capturedFile, "sudo");
+    assert.equal(capturedArgs[0], "bash");
+    assert.equal(capturedArgs.length, 2);
+    assert.match(capturedArgs[1], /\/install\.sh$/);
+    assert.equal(existsSync(dirname(capturedArgs[1])), false);
   });
 
   test("cancels when interactive confirmation is declined", async () => {
     mock.method(console, "info", () => {});
 
     const confirm = mock.fn(async () => "n");
-    const runInstaller = mock.fn();
+    const execFile = mock.fn();
 
     await update({
       yes: false,
@@ -266,15 +288,22 @@ describe("update", () => {
       currentVersion: "4.1.0",
       fetchLatestVersion: async () => "v4.2.0",
       confirm,
-      runInstaller,
+      execFile,
     });
 
     assert.equal(confirm.mock.callCount(), 1);
-    assert.equal(runInstaller.mock.callCount(), 0);
+    assert.equal(execFile.mock.callCount(), 0);
   });
 
-  test("propagates errors when the installer fails", async () => {
+  test("propagates errors and cleans up temp directory when the installer fails", async () => {
     mock.method(console, "info", () => {});
+    mock.method(
+      globalThis,
+      "fetch",
+      async () => new Response("#!/bin/bash\nexit 1\n", { status: 200 })
+    );
+
+    let tempDir = "";
 
     await assert.rejects(
       update({
@@ -282,12 +311,16 @@ describe("update", () => {
         isRoot: true,
         currentVersion: "4.1.0",
         fetchLatestVersion: async () => "v4.2.0",
-        runInstaller: () => {
+        execFile: (_file, args) => {
+          tempDir = dirname(args[0]);
           throw new Error("installer failed");
         },
       }),
       { message: "installer failed" }
     );
+
+    assert.notEqual(tempDir, "");
+    assert.equal(existsSync(tempDir), false);
   });
 
   test("throws when downloading the installer script fails", async () => {
