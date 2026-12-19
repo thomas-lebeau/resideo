@@ -70,21 +70,6 @@ case "$ARCH" in
         ;;
 esac
 
-DOWNLOAD_URL="https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/$ARCHIVE_NAME"
-
-# Releases published before the arm64 build existed only ship armv7
-if [[ "$ARCHIVE_NAME" == *-linux-arm64.tar.gz ]]; then
-    HTTP_CODE=$(curl -sIL --retry 3 --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' "$DOWNLOAD_URL" || true)
-    if [ "$HTTP_CODE" = "404" ]; then
-        ARCHIVE_NAME="${BINARY_NAME}-linux-armv7.tar.gz"
-        DOWNLOAD_URL="https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/$ARCHIVE_NAME"
-        echo -e "${YELLOW}⚠ No ARM64 build in the latest release, falling back to ARMv7${NC}"
-    elif [[ "$HTTP_CODE" != 2* ]]; then
-        echo -e "${RED}Error: Could not check for ARM64 build (HTTP $HTTP_CODE)${NC}"
-        exit 1
-    fi
-fi
-
 # Determine installation directory
 if [ "$IS_ROOT" = true ] || [ -w "/usr/local" ]; then
     INSTALL_DIR="/usr/local"
@@ -164,13 +149,91 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+verify_service_started() {
+    local initial_pid=""
+    local state=""
+    local sub_state=""
+    local restarts=""
+    local main_pid=""
+
+    for _ in 1 2 3 4 5; do
+        sleep 1
+        state=$(systemctl show -p ActiveState --value "$SERVICE_NAME" 2>/dev/null || true)
+        sub_state=$(systemctl show -p SubState --value "$SERVICE_NAME" 2>/dev/null || true)
+        restarts=$(systemctl show -p NRestarts --value "$SERVICE_NAME" 2>/dev/null || true)
+        main_pid=$(systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null || true)
+
+        if [ "$state" != "active" ] || [ "$sub_state" != "running" ]; then
+            return 1
+        fi
+        if [ -n "$restarts" ] && [ "$restarts" != "0" ]; then
+            return 1
+        fi
+        if [ -z "$main_pid" ] || [ "$main_pid" = "0" ]; then
+            return 1
+        fi
+        if [ -z "$initial_pid" ]; then
+            initial_pid="$main_pid"
+        elif [ "$main_pid" != "$initial_pid" ]; then
+            return 1
+        fi
+    done
+
+    return 0
+}
+
+# Acquire a shared lock before selecting/downloading a release so a slower
+# installer cannot overtake and downgrade a newer concurrent installation.
+LOCK_FILE="$INSTALL_DIR/.${BINARY_NAME}.lock"
+LOCK_WAIT_TIMEOUT=240
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK_FILE"
+    if ! flock -n 9; then
+        echo -e "${YELLOW}Another installation or update is already in progress, waiting for lock...${NC}"
+        if ! flock -w "$LOCK_WAIT_TIMEOUT" 9; then
+            echo -e "${RED}Error: Timed out waiting for installation lock ($LOCK_FILE)${NC}" >&2
+            exit 1
+        fi
+    fi
+else
+    FALLBACK_LOCK_DIR="${LOCK_FILE}.d"
+    WAIT_SECONDS=0
+    while ! mkdir "$FALLBACK_LOCK_DIR" 2>/dev/null; do
+        if [ "$WAIT_SECONDS" -eq 0 ]; then
+            echo -e "${YELLOW}Another installation or update is already in progress, waiting for lock...${NC}"
+        fi
+        if [ "$WAIT_SECONDS" -ge "$LOCK_WAIT_TIMEOUT" ]; then
+            echo -e "${RED}Error: Timed out waiting for installation lock ($FALLBACK_LOCK_DIR)${NC}" >&2
+            exit 1
+        fi
+        sleep 1
+        WAIT_SECONDS=$((WAIT_SECONDS + 1))
+    done
+    LOCK_DIR="$FALLBACK_LOCK_DIR"
+fi
+
+DOWNLOAD_URL="https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/$ARCHIVE_NAME"
+
+# Releases published before the arm64 build existed only ship armv7
+if [[ "$ARCHIVE_NAME" == *-linux-arm64.tar.gz ]]; then
+    HTTP_CODE=$(curl -sIL --retry 3 --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' "$DOWNLOAD_URL" || true)
+    if [ "$HTTP_CODE" = "404" ]; then
+        ARCHIVE_NAME="${BINARY_NAME}-linux-armv7.tar.gz"
+        DOWNLOAD_URL="https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/$ARCHIVE_NAME"
+        echo -e "${YELLOW}⚠ No ARM64 build in the latest release, falling back to ARMv7${NC}"
+    elif [[ "$HTTP_CODE" != 2* ]]; then
+        echo -e "${RED}Error: Could not check for ARM64 build (HTTP $HTTP_CODE)${NC}"
+        exit 1
+    fi
+fi
+
 echo ""
 echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 echo -e "${BLUE}  Step 1: Installing Binary${NC}"
 echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 echo ""
 
-# Download and stage completely before acquiring the lock or touching the live installation
+# Download and stage completely before touching the live installation
 TEMP_FILE=$(mktemp)
 echo -e "${YELLOW}Downloading $ARCHIVE_NAME...${NC}"
 if curl -fL --connect-timeout 15 --max-time 180 -o "$TEMP_FILE" "$DOWNLOAD_URL"; then
@@ -198,37 +261,13 @@ fi
 chmod 755 "$STAGE_DIR"
 chmod +x "$STAGE_DIR/$BINARY_NAME"
 
+if ! "$STAGE_DIR/$BINARY_NAME" --version >/dev/null 2>&1; then
+    echo -e "${RED}Error: Staged binary failed --version health check${NC}"
+    exit 1
+fi
+
 rm -f "$TEMP_FILE"
 TEMP_FILE=""
-
-# Acquire a shared lock before modifying the live installation, and hold it through restart and unit setup
-LOCK_FILE="$INSTALL_DIR/.${BINARY_NAME}.lock"
-LOCK_WAIT_TIMEOUT=60
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$LOCK_FILE"
-    if ! flock -n 9; then
-        echo -e "${YELLOW}Another installation or update is already in progress, waiting for lock...${NC}"
-        if ! flock -w "$LOCK_WAIT_TIMEOUT" 9; then
-            echo -e "${RED}Error: Timed out waiting for installation lock ($LOCK_FILE)${NC}" >&2
-            exit 1
-        fi
-    fi
-else
-    FALLBACK_LOCK_DIR="${LOCK_FILE}.d"
-    WAIT_SECONDS=0
-    while ! mkdir "$FALLBACK_LOCK_DIR" 2>/dev/null; do
-        if [ "$WAIT_SECONDS" -eq 0 ]; then
-            echo -e "${YELLOW}Another installation or update is already in progress, waiting for lock...${NC}"
-        fi
-        if [ "$WAIT_SECONDS" -ge "$LOCK_WAIT_TIMEOUT" ]; then
-            echo -e "${RED}Error: Timed out waiting for installation lock ($FALLBACK_LOCK_DIR)${NC}" >&2
-            exit 1
-        fi
-        sleep 1
-        WAIT_SECONDS=$((WAIT_SECONDS + 1))
-    done
-    LOCK_DIR="$FALLBACK_LOCK_DIR"
-fi
 
 if [ "$IS_ROOT" = true ] && [ -f "/etc/systemd/system/$SERVICE_NAME" ] && systemctl is-active --quiet "$SERVICE_NAME"; then
     SERVICE_WAS_ACTIVE=true
@@ -288,10 +327,10 @@ if [ "$IS_ROOT" = true ]; then
         if [ "$AUTO_YES" = true ]; then
             if [ "$SERVICE_WAS_ACTIVE" = true ]; then
                 echo -e "${YELLOW}Restarting service...${NC}"
-                if systemctl restart "$SERVICE_NAME"; then
-                    echo -e "${GREEN}✓ Service restarted successfully${NC}"
+                if systemctl restart "$SERVICE_NAME" && verify_service_started; then
+                    echo -e "${GREEN}✓ Service restarted and running${NC}"
                 else
-                    echo -e "${RED}Error: Failed to restart service${NC}"
+                    echo -e "${RED}Error: Service failed to start cleanly after update${NC}"
                     exit 1
                 fi
             else
