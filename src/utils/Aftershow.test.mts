@@ -170,6 +170,61 @@ describe("Aftershow", () => {
     assert.equal(integration.size, 0);
   });
 
+  test("preserves newer queued snapshot when an in-flight flush fails and requeues", async () => {
+    const integration = new Aftershow({
+      url: "https://example.supabase.co/functions/v1/plex-events",
+      apiKey: "secret-token",
+    });
+
+    const stale = makeViewingEvent({
+      eventKind: "session",
+      eventId: "session:server-1:1:2001:tv",
+      playback: { progress: 0.4 },
+    });
+    const newer = makeViewingEvent({
+      eventKind: "session",
+      eventId: "session:server-1:1:2001:tv",
+      playback: { progress: 0.95 },
+    });
+    const other = makeViewingEvent({
+      eventKind: "history",
+      eventId: "history:server-1:99",
+    });
+
+    mock.restoreAll();
+    let attempt = 0;
+    const sentPayloads: Array<{ source: string; events: PlexViewingEvent[] }> = [];
+    mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+      attempt++;
+      sentPayloads.push(JSON.parse(init.body as string));
+      if (attempt === 1) {
+        // Simulate a newer snapshot arriving while the first request is in flight
+        integration.send("plex-media-server", newer);
+        return new Response(null, { status: 503 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    integration.send("plex-media-server", [stale, other]);
+    await integration.flush();
+
+    assert.equal(integration.size, 2);
+
+    await integration.flush();
+    assert.equal(integration.size, 0);
+    assert.equal(sentPayloads.length, 2);
+    assert.deepEqual(
+      sentPayloads[1].events.map((event) => ({
+        eventId: event.eventId,
+        progress: event.playback.progress,
+      })),
+      [
+        { eventId: "history:server-1:99", progress: undefined },
+        { eventId: "session:server-1:1:2001:tv", progress: 0.95 },
+      ]
+    );
+  });
+
   test("splits large queues into batches respecting maxBatchEntries", async () => {
     const integration = new Aftershow({
       url: "https://example.supabase.co/functions/v1/plex-events",

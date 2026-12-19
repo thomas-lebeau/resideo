@@ -81,7 +81,10 @@ export class Aftershow {
   }
 
   private requeue(events: Array<PlexViewingEvent>) {
-    this.queue.unshift(...events);
+    const queuedIds = new Set(this.queue.map((event) => event.eventId));
+    const toRestore = events.filter((event) => !queuedIds.has(event.eventId));
+
+    this.queue.unshift(...toRestore);
     this.trim();
   }
 
