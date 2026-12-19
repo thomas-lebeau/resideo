@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/raspberry-home-monitor --update --yes
-TimeoutStartSec=5min
+TimeoutStartSec=10min
 
 # Logging
 StandardOutput=journal

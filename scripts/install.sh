@@ -98,31 +98,64 @@ fi
 
 # Acquire a shared lock so concurrent manual installs and timer updates cannot overlap
 mkdir -p "$INSTALL_DIR"
+TARGET_DIR="$INSTALL_DIR/$DIR_NAME"
+TEMP_FILE=""
+STAGE_DIR=""
+BACKUP_DIR=""
+LOCK_DIR=""
+TEMP_LINK=""
+
+cleanup() {
+    if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
+        if [ ! -e "$TARGET_DIR" ]; then
+            mv "$BACKUP_DIR" "$TARGET_DIR" 2>/dev/null || true
+        else
+            rm -rf "$BACKUP_DIR"
+        fi
+    fi
+    if [ -n "$TEMP_FILE" ]; then
+        rm -f "$TEMP_FILE"
+    fi
+    if [ -n "$STAGE_DIR" ]; then
+        rm -rf "$STAGE_DIR"
+    fi
+    if [ -n "$TEMP_LINK" ]; then
+        rm -f "$TEMP_LINK"
+    fi
+    if [ -n "$LOCK_DIR" ]; then
+        rmdir "$LOCK_DIR" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
 LOCK_FILE="$INSTALL_DIR/.${BINARY_NAME}.lock"
+LOCK_WAIT_TIMEOUT=60
 if command -v flock >/dev/null 2>&1; then
     exec 9>"$LOCK_FILE"
     if ! flock -n 9; then
         echo -e "${YELLOW}Another installation or update is already in progress, waiting for lock...${NC}"
-        if ! flock -w 300 9; then
+        if ! flock -w "$LOCK_WAIT_TIMEOUT" 9; then
             echo -e "${RED}Error: Timed out waiting for installation lock ($LOCK_FILE)${NC}" >&2
             exit 1
         fi
     fi
 else
-    LOCK_DIR="${LOCK_FILE}.d"
+    FALLBACK_LOCK_DIR="${LOCK_FILE}.d"
     WAIT_SECONDS=0
-    while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    while ! mkdir "$FALLBACK_LOCK_DIR" 2>/dev/null; do
         if [ "$WAIT_SECONDS" -eq 0 ]; then
             echo -e "${YELLOW}Another installation or update is already in progress, waiting for lock...${NC}"
         fi
-        if [ "$WAIT_SECONDS" -ge 300 ]; then
-            echo -e "${RED}Error: Timed out waiting for installation lock ($LOCK_DIR)${NC}" >&2
+        if [ "$WAIT_SECONDS" -ge "$LOCK_WAIT_TIMEOUT" ]; then
+            echo -e "${RED}Error: Timed out waiting for installation lock ($FALLBACK_LOCK_DIR)${NC}" >&2
             exit 1
         fi
         sleep 1
         WAIT_SECONDS=$((WAIT_SECONDS + 1))
     done
-    trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+    LOCK_DIR="$FALLBACK_LOCK_DIR"
 fi
 
 echo ""
@@ -131,51 +164,54 @@ echo -e "${BLUE}  Step 1: Installing Binary${NC}"
 echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 echo ""
 
-if [ ! -d "$INSTALL_DIR/$DIR_NAME" ]; then
-    mkdir -p "$INSTALL_DIR/$DIR_NAME"
-fi
-
 # Download archive
 TEMP_FILE=$(mktemp)
-TEMP_DIR=$(mktemp -d)
 echo -e "${YELLOW}Downloading $ARCHIVE_NAME...${NC}"
-if curl -L -o "$TEMP_FILE" "$DOWNLOAD_URL"; then
+if curl -fL --connect-timeout 15 --max-time 180 -o "$TEMP_FILE" "$DOWNLOAD_URL"; then
     echo -e "${GREEN}✓ Download complete${NC}"
 else
     echo -e "${RED}Error: Failed to download archive${NC}"
-    rm -f "$TEMP_FILE"
-    rm -rf "$TEMP_DIR"
     exit 1
 fi
 
-# Extract archive
+# Extract into a staging directory on the same filesystem so the swap is atomic
+STAGE_DIR=$(mktemp -d "$INSTALL_DIR/.${DIR_NAME}.XXXXXX")
 echo -e "${YELLOW}Extracting archive...${NC}"
-if tar -xzf "$TEMP_FILE" -C "$TEMP_DIR"; then
+if tar -xzf "$TEMP_FILE" --no-same-owner -C "$STAGE_DIR"; then
     echo -e "${GREEN}✓ Extraction complete${NC}"
 else
     echo -e "${RED}Error: Failed to extract archive${NC}"
-    rm -f "$TEMP_FILE"
-    rm -rf "$TEMP_DIR"
     exit 1
 fi
 
-# Install binary and dependencies
-echo -e "${YELLOW}Installing to $INSTALL_DIR/$DIR_NAME...${NC}"
-# Remove old installation if it exists
-rm -rf "$INSTALL_DIR/$DIR_NAME"
-mkdir -p "$INSTALL_DIR/$DIR_NAME"
+if [ ! -f "$STAGE_DIR/$BINARY_NAME" ]; then
+    echo -e "${RED}Error: Binary $BINARY_NAME not found in archive${NC}"
+    exit 1
+fi
 
-# Copy everything (binary + node_modules if present)
-cp -r "$TEMP_DIR/"* "$INSTALL_DIR/$DIR_NAME/"
-chmod +x "$INSTALL_DIR/$DIR_NAME/$BINARY_NAME"
+chmod 755 "$STAGE_DIR"
+chmod +x "$STAGE_DIR/$BINARY_NAME"
 
-# Create symlink to binary
+# Atomically replace the live installation
+echo -e "${YELLOW}Installing to $TARGET_DIR...${NC}"
+if [ -d "$TARGET_DIR" ]; then
+    BACKUP_DIR=$(mktemp -d "$INSTALL_DIR/.${DIR_NAME}.backup.XXXXXX")
+    rmdir "$BACKUP_DIR"
+    mv "$TARGET_DIR" "$BACKUP_DIR"
+fi
+mv "$STAGE_DIR" "$TARGET_DIR"
+STAGE_DIR=""
+
+# Atomically update symlink to binary
 mkdir -p "$INSTALL_DIR/bin"
-ln -sf "$INSTALL_DIR/$DIR_NAME/$BINARY_NAME" "$INSTALL_DIR/bin/$BINARY_NAME"
+TEMP_LINK="$INSTALL_DIR/bin/.${BINARY_NAME}.tmp.$$"
+ln -sfn "$TARGET_DIR/$BINARY_NAME" "$TEMP_LINK"
+mv -f "$TEMP_LINK" "$INSTALL_DIR/bin/$BINARY_NAME"
+TEMP_LINK=""
 
-# Cleanup
+# Clean up downloaded archive now that installation succeeded
 rm -f "$TEMP_FILE"
-rm -rf "$TEMP_DIR"
+TEMP_FILE=""
 
 echo -e "${GREEN}✓ Binary installed successfully${NC}"
 BINARY_PATH="$INSTALL_DIR/bin/$BINARY_NAME"
