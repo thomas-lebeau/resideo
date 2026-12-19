@@ -1,0 +1,14 @@
+[Unit]
+Description=Auto-update Raspberry Home Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/raspberry-home-monitor --update --yes
+TimeoutStartSec=5min
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=raspberry-home-monitor-update

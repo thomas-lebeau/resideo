@@ -14,6 +14,23 @@ REPO_NAME="resideo"
 DIR_NAME="raspberry-home-monitor"
 BINARY_NAME="raspberry-home-monitor"
 SERVICE_NAME="${BINARY_NAME}.service"
+UPDATE_SERVICE_NAME="${BINARY_NAME}-update.service"
+UPDATE_TIMER_NAME="${BINARY_NAME}-update.timer"
+
+# Parse arguments
+AUTO_YES=false
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -y|--yes)
+            AUTO_YES=true
+            ;;
+        *)
+            echo -e "${RED}Error: Unknown option: $1${NC}" >&2
+            exit 1
+            ;;
+    esac
+    shift
+done
 
 echo ""
 echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -159,21 +176,41 @@ if [ "$IS_ROOT" = true ]; then
         echo -e "${GREEN}✓ Binary updated${NC}"
         echo ""
 
-        # Ask if user wants to restart the service
-        read -p "$(echo -e ${BLUE}Would you like to restart the service now to apply the update? [Y/n]${NC} )" -n 1 -r
-        echo
-        if [[ $REPLY =~ ^[Yy]$ ]] || [[ -z $REPLY ]]; then
-            echo -e "${YELLOW}Restarting service...${NC}"
-            if systemctl restart "$SERVICE_NAME"; then
-                echo -e "${GREEN}✓ Service restarted successfully${NC}"
+        if [ "$AUTO_YES" = true ]; then
+            if systemctl is-active --quiet "$SERVICE_NAME"; then
+                echo -e "${YELLOW}Restarting service...${NC}"
+                if systemctl restart "$SERVICE_NAME"; then
+                    echo -e "${GREEN}✓ Service restarted successfully${NC}"
+                else
+                    echo -e "${RED}Error: Failed to restart service${NC}"
+                    exit 1
+                fi
             else
-                echo -e "${RED}Error: Failed to restart service${NC}"
-                echo -e "${BLUE}You can restart it manually with:${NC}"
-                echo -e "  ${GREEN}sudo systemctl restart $SERVICE_NAME${NC}"
+                echo -e "${YELLOW}Service is not running, skipping restart${NC}"
             fi
         else
-            echo -e "${BLUE}Skipped restart. To apply the update later, run:${NC}"
-            echo -e "  ${GREEN}sudo systemctl restart $SERVICE_NAME${NC}"
+            # Ask if user wants to restart the service
+            if [ -t 0 ]; then
+                read -p "$(echo -e "${BLUE}Would you like to restart the service now to apply the update? [Y/n]${NC} ")" -n 1 -r
+            elif (exec < /dev/tty) 2>/dev/null; then
+                read -p "$(echo -e "${BLUE}Would you like to restart the service now to apply the update? [Y/n]${NC} ")" -n 1 -r < /dev/tty
+            else
+                REPLY=""
+            fi
+            echo
+            if [[ $REPLY =~ ^[Yy]$ ]] || [[ -z $REPLY ]]; then
+                echo -e "${YELLOW}Restarting service...${NC}"
+                if systemctl restart "$SERVICE_NAME"; then
+                    echo -e "${GREEN}✓ Service restarted successfully${NC}"
+                else
+                    echo -e "${RED}Error: Failed to restart service${NC}"
+                    echo -e "${BLUE}You can restart it manually with:${NC}"
+                    echo -e "  ${GREEN}sudo systemctl restart $SERVICE_NAME${NC}"
+                fi
+            else
+                echo -e "${BLUE}Skipped restart. To apply the update later, run:${NC}"
+                echo -e "  ${GREEN}sudo systemctl restart $SERVICE_NAME${NC}"
+            fi
         fi
     else
         # First time installation
@@ -205,6 +242,52 @@ if [ "$IS_ROOT" = true ]; then
         echo -e "  ${GREEN}sudo systemctl start $SERVICE_NAME${NC}"
     fi
 
+    UPDATE_SERVICE_FILE="/etc/systemd/system/$UPDATE_SERVICE_NAME"
+    UPDATE_TIMER_FILE="/etc/systemd/system/$UPDATE_TIMER_NAME"
+    UPDATE_SERVICE_SRC="$INSTALL_DIR/$DIR_NAME/$UPDATE_SERVICE_NAME"
+    UPDATE_TIMER_SRC="$INSTALL_DIR/$DIR_NAME/$UPDATE_TIMER_NAME"
+
+    if [ -f "$UPDATE_SERVICE_SRC" ] && [ -f "$UPDATE_TIMER_SRC" ]; then
+        echo ""
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo -e "${BLUE}  Step 3: Setting Up Auto-Update Timer${NC}"
+        echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+        echo ""
+
+        TIMER_NEWLY_INSTALLED=false
+        UNITS_UPDATED=false
+
+        if [ ! -f "$UPDATE_SERVICE_FILE" ] || ! cmp -s "$UPDATE_SERVICE_SRC" "$UPDATE_SERVICE_FILE"; then
+            cp "$UPDATE_SERVICE_SRC" "$UPDATE_SERVICE_FILE"
+            UNITS_UPDATED=true
+            echo -e "${GREEN}✓ Auto-update service installed${NC}"
+        else
+            echo -e "${GREEN}✓ Auto-update service already up to date${NC}"
+        fi
+
+        if [ ! -f "$UPDATE_TIMER_FILE" ]; then
+            cp "$UPDATE_TIMER_SRC" "$UPDATE_TIMER_FILE"
+            TIMER_NEWLY_INSTALLED=true
+            UNITS_UPDATED=true
+            echo -e "${GREEN}✓ Auto-update timer installed${NC}"
+        else
+            echo -e "${YELLOW}Auto-update timer already exists at $UPDATE_TIMER_FILE (preserving existing schedule)${NC}"
+        fi
+
+        if [ "$UNITS_UPDATED" = true ]; then
+            systemctl daemon-reload
+        fi
+
+        if [ "$TIMER_NEWLY_INSTALLED" = true ]; then
+            if systemctl enable --now "$UPDATE_TIMER_NAME"; then
+                echo -e "${GREEN}✓ Auto-update timer enabled (checks daily)${NC}"
+            else
+                echo -e "${YELLOW}⚠ Could not start auto-update timer automatically. Enable it with:${NC}"
+                echo -e "  ${GREEN}sudo systemctl enable --now $UPDATE_TIMER_NAME${NC}"
+            fi
+        fi
+    fi
+
     echo ""
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo -e "${GREEN}  ✓ Installation Complete!${NC}"
@@ -212,11 +295,14 @@ if [ "$IS_ROOT" = true ]; then
     echo ""
 
     echo -e "${BLUE}Useful Commands:${NC}"
-    echo "  View logs:      sudo journalctl -u $SERVICE_NAME -f"
-    echo "  Stop service:   sudo systemctl stop $SERVICE_NAME"
-    echo "  Start service:  sudo systemctl start $SERVICE_NAME"
-    echo "  Restart:        sudo systemctl restart $SERVICE_NAME"
-    echo "  Status:         sudo systemctl status $SERVICE_NAME"
+    echo "  View logs:       sudo journalctl -u $SERVICE_NAME -f"
+    echo "  Stop service:    sudo systemctl stop $SERVICE_NAME"
+    echo "  Start service:   sudo systemctl start $SERVICE_NAME"
+    echo "  Restart:         sudo systemctl restart $SERVICE_NAME"
+    echo "  Status:          sudo systemctl status $SERVICE_NAME"
+    echo "  Update status:   sudo systemctl status $UPDATE_TIMER_NAME"
+    echo "  Update logs:     sudo journalctl -u $UPDATE_SERVICE_NAME"
+    echo "  Disable updates: sudo systemctl disable --now $UPDATE_TIMER_NAME"
 
 else
     # Not running as root

@@ -50,10 +50,12 @@ jobs:
           mkdir -p release
           cp bin/raspberry-home-monitor release/
           cp scripts/raspberry-home-monitor.service release/
+          cp scripts/raspberry-home-monitor-update.service release/
+          cp scripts/raspberry-home-monitor-update.timer release/
           chmod +x release/raspberry-home-monitor
           cp -r node_modules release/
           cd release
-          tar -czf ../raspberry-home-monitor-linux-x64.tar.gz raspberry-home-monitor raspberry-home-monitor.service node_modules
+          tar -czf ../raspberry-home-monitor-linux-x64.tar.gz raspberry-home-monitor raspberry-home-monitor.service raspberry-home-monitor-update.service raspberry-home-monitor-update.timer node_modules
 
       - name: Smoke test release archive
         run: bash scripts/smoke-test.sh raspberry-home-monitor-linux-x64.tar.gz
@@ -105,10 +107,12 @@ jobs:
           mkdir -p release
           cp bin/raspberry-home-monitor release/
           cp scripts/raspberry-home-monitor.service release/
+          cp scripts/raspberry-home-monitor-update.service release/
+          cp scripts/raspberry-home-monitor-update.timer release/
           chmod +x release/raspberry-home-monitor
           cp -r node_modules release/
           cd release
-          tar -czf ../raspberry-home-monitor-linux-${{ matrix.arch }}.tar.gz raspberry-home-monitor raspberry-home-monitor.service node_modules
+          tar -czf ../raspberry-home-monitor-linux-${{ matrix.arch }}.tar.gz raspberry-home-monitor raspberry-home-monitor.service raspberry-home-monitor-update.service raspberry-home-monitor-update.timer node_modules
 
       - name: Smoke test release archive
         # Same image and platform as the build, so the archive runs on the
