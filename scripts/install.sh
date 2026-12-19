@@ -100,6 +100,7 @@ mkdir -p "$INSTALL_DIR"
 TARGET_DIR="$INSTALL_DIR/$DIR_NAME"
 TEMP_FILE=""
 STAGE_DIR=""
+BACKUP_CANDIDATE=""
 BACKUP_DIR=""
 LOCK_DIR=""
 TEMP_LINK=""
@@ -108,6 +109,9 @@ SERVICE_WAS_ACTIVE=false
 
 cleanup() {
     trap '' TERM INT
+    if [ -n "$BACKUP_CANDIDATE" ] && [ -d "$BACKUP_CANDIDATE" ]; then
+        rmdir "$BACKUP_CANDIDATE" 2>/dev/null || true
+    fi
     if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
         if [ "$INSTALL_SUCCEEDED" = true ]; then
             rm -rf "$BACKUP_DIR"
@@ -220,15 +224,21 @@ if [ "$IS_ROOT" = true ] && [ -f "/etc/systemd/system/$SERVICE_NAME" ] && system
     SERVICE_WAS_ACTIVE=true
 fi
 
-# Atomically replace the live installation
+# Atomically replace the live installation; defer signals across the two renames
+# and only assign BACKUP_DIR once it holds the previous installation.
 echo -e "${YELLOW}Installing to $TARGET_DIR...${NC}"
+trap '' TERM INT
 if [ -d "$TARGET_DIR" ]; then
-    BACKUP_DIR=$(mktemp -d "$INSTALL_DIR/.${DIR_NAME}.backup.XXXXXX")
-    rmdir "$BACKUP_DIR"
-    mv "$TARGET_DIR" "$BACKUP_DIR"
+    BACKUP_CANDIDATE=$(mktemp -d "$INSTALL_DIR/.${DIR_NAME}.backup.XXXXXX")
+    rmdir "$BACKUP_CANDIDATE"
+    mv "$TARGET_DIR" "$BACKUP_CANDIDATE"
+    BACKUP_DIR="$BACKUP_CANDIDATE"
+    BACKUP_CANDIDATE=""
 fi
 mv "$STAGE_DIR" "$TARGET_DIR"
 STAGE_DIR=""
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 # Atomically update symlink to binary
 mkdir -p "$INSTALL_DIR/bin"
