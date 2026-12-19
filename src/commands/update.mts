@@ -60,11 +60,19 @@ async function promptQuestion(question: string): Promise<string> {
   }
 }
 
-async function runDefaultInstaller(
+export type RunInstallerOptions = UpdateCommandOptions & {
+  execFile?: (file: string, args: string[]) => void;
+};
+
+export async function runDefaultInstaller(
   tag: string,
-  options: UpdateCommandOptions
+  options: RunInstallerOptions = {}
 ): Promise<void> {
-  const { yes = false, isRoot = false } = options;
+  const {
+    yes = false,
+    isRoot = false,
+    execFile = (file, args) => execFileSync(file, args, { stdio: "inherit" }),
+  } = options;
   const response = await fetch(getInstallerUrl(tag), {
     signal: AbortSignal.timeout(HTTP_TIMEOUT),
   });
@@ -88,9 +96,9 @@ async function runDefaultInstaller(
     const scriptArgs = yes ? [scriptPath, "--yes"] : [scriptPath];
 
     if (isRoot) {
-      execFileSync("bash", scriptArgs, { stdio: "inherit" });
+      execFile("bash", scriptArgs);
     } else {
-      execFileSync("sudo", ["bash", ...scriptArgs], { stdio: "inherit" });
+      execFile("sudo", ["bash", ...scriptArgs]);
     }
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
