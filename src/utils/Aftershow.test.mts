@@ -1,8 +1,26 @@
 import { afterEach, beforeEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { Aftershow, isPlexViewingEvent } from "./Aftershow.mts";
+import {
+  Aftershow,
+  isPlexViewingEvent,
+  type AftershowStoreData,
+  type AftershowStoreLike,
+} from "./Aftershow.mts";
 import type { PlexViewingEvent } from "../plugins/plex-media-server.mts";
+
+function createMemoryStore(initial?: AftershowStoreData): AftershowStoreLike {
+  let value = initial;
+  return {
+    get: () => value,
+    set: (next) => {
+      value = next;
+    },
+    clear: () => {
+      value = undefined;
+    },
+  };
+}
 
 function makeViewingEvent(
   overrides: Partial<PlexViewingEvent> = {}
@@ -74,7 +92,7 @@ describe("Aftershow", () => {
   });
 
   test("is disabled and ignores events when url or apiKey is missing", async () => {
-    const integration = new Aftershow({ url: "", apiKey: "" });
+    const integration = new Aftershow({ url: "", apiKey: "", store: null });
     assert.equal(integration.enabled, false);
 
     integration.send("plex-media-server", [makeViewingEvent()]);
@@ -88,6 +106,7 @@ describe("Aftershow", () => {
     const integration = new Aftershow({
       url: "https://example.supabase.co/functions/v1/plex-events",
       apiKey: "secret-token",
+      store: null,
     });
 
     const event = makeViewingEvent();
@@ -119,6 +138,7 @@ describe("Aftershow", () => {
     const integration = new Aftershow({
       url: "https://example.supabase.co/functions/v1/plex-events",
       apiKey: "secret-token",
+      store: null,
     });
 
     integration.send(
@@ -151,6 +171,7 @@ describe("Aftershow", () => {
       url: "https://example.supabase.co/functions/v1/plex-events",
       apiKey: "secret-token",
       maxBatchEntries: 1,
+      store: null,
     });
 
     const first = makeViewingEvent({ eventId: "history:1" });
@@ -174,6 +195,7 @@ describe("Aftershow", () => {
     const integration = new Aftershow({
       url: "https://example.supabase.co/functions/v1/plex-events",
       apiKey: "secret-token",
+      store: null,
     });
 
     const stale = makeViewingEvent({
@@ -225,11 +247,92 @@ describe("Aftershow", () => {
     );
   });
 
+  test("persists unsent events across restarts and clears store after delivery", async () => {
+    const store = createMemoryStore();
+    const firstInstance = new Aftershow({
+      url: "https://example.supabase.co/functions/v1/plex-events",
+      apiKey: "secret-token",
+      store,
+    });
+
+    const event = makeViewingEvent({ eventId: "history:persist-1" });
+    firstInstance.send("plex-media-server", [event]);
+    statuses.push(503);
+    await firstInstance.flush();
+
+    assert.ok(store.get()?.pendingEvents);
+
+    // Simulate process restart with a fresh Aftershow instance using the same store
+    const restartedInstance = new Aftershow({
+      url: "https://example.supabase.co/functions/v1/plex-events",
+      apiKey: "secret-token",
+      store,
+    });
+    assert.equal(restartedInstance.size, 1);
+
+    statuses.push(200);
+    await restartedInstance.flush();
+
+    assert.equal(restartedInstance.size, 0);
+    assert.equal(store.get(), undefined);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].body.events[0].eventId, "history:persist-1");
+  });
+
+  test("serializes overlapping flush calls so shutdown waits for in-flight delivery and newly queued events", async () => {
+    const integration = new Aftershow({
+      url: "https://example.supabase.co/functions/v1/plex-events",
+      apiKey: "secret-token",
+      store: null,
+    });
+
+    mock.restoreAll();
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    let call = 0;
+
+    mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+      call++;
+      const payload = JSON.parse(init.body as string) as {
+        events: PlexViewingEvent[];
+      };
+      const ids = payload.events.map((e) => e.eventId).join(",");
+      order.push(`start:${ids}`);
+      if (call === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      order.push(`end:${ids}`);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    integration.send("plex-media-server", makeViewingEvent({ eventId: "e1" }));
+    const firstFlush = integration.flush();
+
+    // Queue another event and invoke a concurrent flush (e.g. shutdown)
+    integration.send("plex-media-server", makeViewingEvent({ eventId: "e2" }));
+    let secondFinished = false;
+    const secondFlush = integration.flush().then(() => {
+      secondFinished = true;
+    });
+
+    await Promise.resolve();
+    assert.equal(secondFinished, false);
+
+    releaseFirst();
+    await Promise.all([firstFlush, secondFlush]);
+
+    assert.equal(secondFinished, true);
+    assert.deepEqual(order, ["start:e1", "end:e1", "start:e2", "end:e2"]);
+  });
+
   test("splits large queues into batches respecting maxBatchEntries", async () => {
     const integration = new Aftershow({
       url: "https://example.supabase.co/functions/v1/plex-events",
       apiKey: "secret-token",
       maxBatchEntries: 2,
+      store: null,
     });
 
     integration.send("plex-media-server", [

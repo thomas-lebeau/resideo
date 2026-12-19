@@ -1,8 +1,19 @@
 import { args } from "./args.mts";
 import { Logger } from "./Loggers.mts";
+import { Store } from "./store.mts";
 import type { PlexViewingEvent } from "../plugins/plex-media-server.mts";
 
 const logger = new Logger("Aftershow");
+
+export type AftershowStoreData = {
+  pendingEvents: string;
+};
+
+export type AftershowStoreLike = {
+  get(): AftershowStoreData | undefined;
+  set(value: AftershowStoreData): void;
+  clear(): void;
+};
 
 type AftershowOptions = {
   /** Aftershow ingestion endpoint URL */
@@ -15,6 +26,8 @@ type AftershowOptions = {
   maxBatchEntries?: number;
   /** Max time per request before it is aborted and its events are kept, in ms */
   requestTimeout?: number;
+  /** Optional persistent store for unsent events across restarts (pass null to disable) */
+  store?: AftershowStoreLike | null;
 };
 
 const MAX_QUEUE_SIZE = 1_000;
@@ -46,8 +59,10 @@ export class Aftershow {
   private readonly maxQueueSize: number;
   private readonly maxBatchEntries: number;
   private readonly requestTimeout: number;
+  private readonly store: AftershowStoreLike | null;
   private dropped = 0;
   private warnedIncompleteConfig = false;
+  private inFlightFlush: Promise<boolean> | null = null;
 
   constructor({
     url = process.env.AFTERSHOW_URL,
@@ -55,12 +70,18 @@ export class Aftershow {
     maxQueueSize = MAX_QUEUE_SIZE,
     maxBatchEntries = MAX_BATCH_ENTRIES,
     requestTimeout = REQUEST_TIMEOUT,
+    store = new Store<AftershowStoreData>("Aftershow"),
   }: AftershowOptions = {}) {
     this.url = url?.trim() || undefined;
     this.apiKey = apiKey?.trim() || undefined;
     this.maxQueueSize = maxQueueSize;
     this.maxBatchEntries = maxBatchEntries;
     this.requestTimeout = requestTimeout;
+    this.store = store;
+
+    if (this.enabled) {
+      this.loadPersistedQueue();
+    }
   }
 
   get enabled(): boolean {
@@ -69,6 +90,45 @@ export class Aftershow {
 
   get size(): number {
     return this.queue.length;
+  }
+
+  private loadPersistedQueue() {
+    if (!this.store) {
+      return;
+    }
+
+    const saved = this.store.get()?.pendingEvents;
+    if (!saved) {
+      return;
+    }
+
+    try {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (isPlexViewingEvent(item)) {
+            this.enqueue(item, false);
+          }
+        }
+      }
+    } catch {
+      this.store.clear();
+    }
+  }
+
+  private persistQueue(events: Array<PlexViewingEvent> = this.queue) {
+    if (!this.store || args.values["dry-run"]) {
+      return;
+    }
+
+    if (events.length === 0) {
+      this.store.clear();
+      return;
+    }
+
+    this.store.set({
+      pendingEvents: JSON.stringify(events),
+    });
   }
 
   private trim() {
@@ -86,9 +146,10 @@ export class Aftershow {
 
     this.queue.unshift(...toRestore);
     this.trim();
+    this.persistQueue();
   }
 
-  private enqueue(event: PlexViewingEvent) {
+  private enqueue(event: PlexViewingEvent, persist = true) {
     // Replace an older queued snapshot for the same eventId (e.g. active session progress)
     const existingIndex = this.queue.findIndex(
       (queued) => queued.eventId === event.eventId
@@ -96,11 +157,14 @@ export class Aftershow {
 
     if (existingIndex !== -1) {
       this.queue[existingIndex] = event;
-      return;
+    } else {
+      this.queue.push(event);
+      this.trim();
     }
 
-    this.queue.push(event);
-    this.trim();
+    if (persist) {
+      this.persistQueue();
+    }
   }
 
   send(_plugin: string, data: unknown) {
@@ -115,19 +179,43 @@ export class Aftershow {
     }
 
     const items = Array.isArray(data) ? data : [data];
+    let added = false;
 
     for (const item of items) {
       if (isPlexViewingEvent(item)) {
-        this.enqueue(item);
+        this.enqueue(item, false);
+        added = true;
       }
+    }
+
+    if (added) {
+      this.persistQueue();
     }
   }
 
-  async flush() {
+  async flush(): Promise<void> {
     if (!this.enabled) {
       return;
     }
 
+    // Serialize flushes so overlapping timers or shutdown wait for in-flight requests
+    while (this.inFlightFlush) {
+      const succeeded = await this.inFlightFlush;
+      if (!succeeded || this.queue.length === 0) {
+        return;
+      }
+    }
+
+    const run = this.flushOnce().finally(() => {
+      if (this.inFlightFlush === run) {
+        this.inFlightFlush = null;
+      }
+    });
+    this.inFlightFlush = run;
+    await run;
+  }
+
+  private async flushOnce(): Promise<boolean> {
     if (this.dropped > 0) {
       logger.warn(
         `Queue full, dropped ${this.dropped} oldest Plex viewing events since last flush`
@@ -137,7 +225,7 @@ export class Aftershow {
 
     if (this.queue.length === 0) {
       logger.debug("No Plex viewing events to send to Aftershow");
-      return;
+      return true;
     }
 
     const pending = this.queue.splice(0);
@@ -147,7 +235,7 @@ export class Aftershow {
       logger.info(
         `Dry run mode, skipping sending ${pending.length} Plex viewing event(s) to Aftershow`
       );
-      return;
+      return true;
     }
 
     let sent = 0;
@@ -176,7 +264,7 @@ export class Aftershow {
             cause: error,
           })
         );
-        return;
+        return false;
       }
 
       if (response.ok) {
@@ -190,7 +278,7 @@ export class Aftershow {
             cause: new Error(`HTTP error! status: ${response.status}`),
           })
         );
-        return;
+        return false;
       } else {
         logger.error(
           new Error(
@@ -203,7 +291,12 @@ export class Aftershow {
       }
 
       sent += batch.length;
+      // Persist remaining unsent batches plus anything newly queued while in flight
+      this.persistQueue([...pending.slice(sent), ...this.queue]);
     }
+
+    this.persistQueue();
+    return true;
   }
 }
 
