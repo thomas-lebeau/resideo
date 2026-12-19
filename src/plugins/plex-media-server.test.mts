@@ -127,7 +127,7 @@ function mockPlex({
 function session(decisions?: { videoDecision: string; audioDecision: string }) {
   return {
     title: "Some title",
-    type: "movie",
+    type: "track",
     Player: { state: "playing", machineIdentifier: "id", platform: "web" },
     User: { id: "1", title: "user" },
     ...(decisions ? { TranscodeSession: decisions } : {}),
@@ -184,7 +184,7 @@ describe("PlexMediaServer", () => {
 
     const data = await plugin.run();
 
-    assert.deepEqual(data.slice(0, -1), [
+    assert.deepEqual(data, [
       { plexVersion: "1.2.3", name: "Movies", count: 10, type: "movie-library" },
       {
         plexVersion: "1.2.3",
@@ -215,46 +215,28 @@ describe("PlexMediaServer", () => {
 
     assert.deepEqual(
       data.map(({ name }) => name),
-      ["Movies", "Plex Media Server"]
+      ["Movies"]
     );
   });
 
-  test("run reports no active streams when nothing is playing", async () => {
+  test("run returns no session events when nothing is playing", async () => {
     mockPlex({ sections: [] });
     const { plugin } = createPlugin();
 
-    assert.deepEqual(await plugin.run(), [
-      {
-        type: "plex-sessions",
-        name: "Plex Media Server",
-        plexVersion: "1.2.3",
-        active_streams: 0,
-        transcode_count: 0,
-      },
-    ]);
+    assert.deepEqual(await plugin.run(), []);
   });
 
-  test("run counts active streams and the ones being transcoded", async () => {
+  test("run skips non-video sessions", async () => {
     mockPlex({
       sections: [],
       sessions: [
         session(),
         session({ videoDecision: "copy", audioDecision: "copy" }),
-        session({ videoDecision: "transcode", audioDecision: "copy" }),
-        session({ videoDecision: "copy", audioDecision: "transcode" }),
       ],
     });
     const { plugin } = createPlugin();
 
-    assert.deepEqual(await plugin.run(), [
-      {
-        type: "plex-sessions",
-        name: "Plex Media Server",
-        plexVersion: "1.2.3",
-        active_streams: 4,
-        transcode_count: 2,
-      },
-    ]);
+    assert.deepEqual(await plugin.run(), []);
   });
 
   test("run emits enriched viewing events for active TV episode sessions", async () => {
@@ -276,6 +258,32 @@ describe("PlexMediaServer", () => {
             state: "playing",
             machineIdentifier: "apple-tv",
             platform: "tvOS",
+            product: "Plex for Apple TV",
+            title: "Living Room Apple TV",
+            local: true,
+            relayed: false,
+          },
+          Session: {
+            bandwidth: 24_000,
+            location: "lan",
+          },
+          Media: [
+            {
+              videoResolution: "4k",
+              bitrate: 22_500,
+              videoCodec: "hevc",
+              audioCodec: "eac3",
+              audioChannels: 6,
+              container: "mkv",
+            },
+          ],
+          TranscodeSession: {
+            videoDecision: "transcode",
+            audioDecision: "copy",
+            subtitleDecision: "burn",
+            speed: 1.4,
+            throttled: false,
+            transcodeHwFullPipeline: true,
           },
           User: { id: "7", title: "thomas" },
         },
@@ -301,11 +309,11 @@ describe("PlexMediaServer", () => {
     const { plugin } = createPlugin();
 
     const data = await plugin.run();
-    const events = data.filter((item) => item.type === "plex-viewing-event");
+    const events = data.filter((item) => item.type === "plex-session");
 
     assert.equal(events.length, 1);
     const event = events[0];
-    assert.equal(event.eventKind, "session");
+    assert.equal(event.mediaType, "episode");
     assert.equal(event.name, "Severance - S01E01 - Good News About Hell");
     assert.equal(event.eventId, "session:plex-server-1:7:2001:apple-tv");
     assert.deepEqual(event.user, { id: "7", name: "thomas" });
@@ -313,6 +321,29 @@ describe("PlexMediaServer", () => {
       state: "playing",
       machineIdentifier: "apple-tv",
       platform: "tvOS",
+      product: "Plex for Apple TV",
+      title: "Living Room Apple TV",
+      local: true,
+      relayed: false,
+    });
+    assert.deepEqual(event.stream, {
+      bandwidthKbps: 24_000,
+      location: "lan",
+      decision: "transcode",
+      videoResolution: "4k",
+      bitrateKbps: 22_500,
+      videoCodec: "hevc",
+      audioCodec: "eac3",
+      audioChannels: 6,
+      container: "mkv",
+      transcode: {
+        videoDecision: "transcode",
+        audioDecision: "copy",
+        subtitleDecision: "burn",
+        speed: 1.4,
+        throttled: false,
+        hwAccelerated: true,
+      },
     });
     assert.equal(event.playback.viewOffsetMs, 3_200_000);
     assert.equal(event.playback.durationMs, 3_400_000);
@@ -331,6 +362,119 @@ describe("PlexMediaServer", () => {
     assert.equal(event.episode.season, 1);
     assert.equal(event.episode.episode, 1);
     assert.equal(event.episode.externalIds.imdb, "tt11280742");
+  });
+
+  test("run emits enriched viewing events for active movie sessions", async () => {
+    mockPlex({
+      sections: [],
+      sessions: [
+        {
+          ratingKey: "9001",
+          title: "Inception",
+          type: "movie",
+          year: 2010,
+          originallyAvailableAt: "2010-07-16",
+          duration: 8_880_000,
+          viewOffset: 4_440_000,
+          Player: {
+            state: "playing",
+            machineIdentifier: "apple-tv",
+            platform: "tvOS",
+            product: "Plex for Apple TV",
+            title: "Living Room Apple TV",
+            local: true,
+            relayed: false,
+          },
+          Session: {
+            bandwidth: 24_000,
+            location: "lan",
+          },
+          Media: [
+            {
+              videoResolution: "4k",
+              bitrate: 22_500,
+              videoCodec: "hevc",
+              audioCodec: "eac3",
+              audioChannels: 6,
+              container: "mkv",
+            },
+          ],
+          TranscodeSession: {
+            videoDecision: "transcode",
+            audioDecision: "copy",
+            subtitleDecision: "burn",
+            speed: 1.4,
+            throttled: false,
+            transcodeHwFullPipeline: true,
+          },
+          User: { id: "7", title: "thomas" },
+        },
+      ],
+      metadata: {
+        "9001": {
+          ratingKey: "9001",
+          title: "Inception",
+          year: 2010,
+          originallyAvailableAt: "2010-07-16",
+          duration: 8_880_000,
+          Guid: [{ id: "imdb://tt1375666" }, { id: "tmdb://27205" }],
+        },
+      },
+    });
+    const { plugin } = createPlugin();
+
+    const data = await plugin.run();
+    const events = data.filter((item) => item.type === "plex-session");
+
+    assert.equal(events.length, 1);
+    const event = events[0];
+    assert.equal(event.mediaType, "movie");
+    assert.equal(event.name, "Inception (2010)");
+    assert.equal(event.eventId, "session:plex-server-1:7:9001:apple-tv");
+    assert.deepEqual(event.user, { id: "7", name: "thomas" });
+    assert.deepEqual(event.player, {
+      state: "playing",
+      machineIdentifier: "apple-tv",
+      platform: "tvOS",
+      product: "Plex for Apple TV",
+      title: "Living Room Apple TV",
+      local: true,
+      relayed: false,
+    });
+    assert.deepEqual(event.stream, {
+      bandwidthKbps: 24_000,
+      location: "lan",
+      decision: "transcode",
+      videoResolution: "4k",
+      bitrateKbps: 22_500,
+      videoCodec: "hevc",
+      audioCodec: "eac3",
+      audioChannels: 6,
+      container: "mkv",
+      transcode: {
+        videoDecision: "transcode",
+        audioDecision: "copy",
+        subtitleDecision: "burn",
+        speed: 1.4,
+        throttled: false,
+        hwAccelerated: true,
+      },
+    });
+    assert.equal(event.playback.viewOffsetMs, 4_440_000);
+    assert.equal(event.playback.durationMs, 8_880_000);
+    assert.equal(event.playback.progress, 0.5);
+    assert.deepEqual(event.movie, {
+      ratingKey: "9001",
+      title: "Inception",
+      year: 2010,
+      originallyAvailableAt: "2010-07-16",
+      durationMs: 8_880_000,
+      externalIds: {
+        imdb: "tt1375666",
+        tmdb: 27205,
+        guids: ["imdb://tt1375666", "tmdb://27205"],
+      },
+    });
   });
 
   test("run emits new playback history events in chronological order and advances store cursor", async () => {
@@ -370,8 +514,16 @@ describe("PlexMediaServer", () => {
         {
           historyKey: "/status/sessions/history/500",
           ratingKey: "9001",
-          title: "Some Movie",
+          title: "Inception",
           type: "movie",
+          viewedAt: viewedAt2,
+          accountID: 1,
+        },
+        {
+          historyKey: "/status/sessions/history/499",
+          ratingKey: "8001",
+          title: "Some Song",
+          type: "track",
           viewedAt: viewedAt2,
           accountID: 1,
         },
@@ -397,6 +549,13 @@ describe("PlexMediaServer", () => {
           index: 2,
           duration: 3_300_000,
         },
+        "9001": {
+          ratingKey: "9001",
+          title: "Inception",
+          year: 2010,
+          duration: 8_880_000,
+          Guid: [{ id: "imdb://tt1375666" }, { id: "tmdb://27205" }],
+        },
       },
     });
 
@@ -407,21 +566,26 @@ describe("PlexMediaServer", () => {
 
     const firstRun = await plugin.run();
     const firstEvents = firstRun.filter(
-      (item) => item.type === "plex-viewing-event"
+      (item) => item.type === "plex-history"
     );
 
-    assert.equal(firstEvents.length, 2);
+    assert.equal(firstEvents.length, 3);
+    assert.equal(firstEvents[0].mediaType, "episode");
     assert.equal(firstEvents[0].episode.episode, 1);
-    assert.equal(firstEvents[1].episode.episode, 2);
-    assert.equal(firstEvents[0].eventKind, "history");
     assert.deepEqual(firstEvents[0].user, { id: "1", name: "thomas" });
     assert.equal(firstEvents[0].show.externalIds.imdb, "tt11280740");
+    assert.equal(firstEvents[1].mediaType, "episode");
+    assert.equal(firstEvents[1].episode.episode, 2);
+    assert.equal(firstEvents[2].mediaType, "movie");
+    assert.equal(firstEvents[2].name, "Inception (2010)");
+    assert.equal(firstEvents[2].movie.externalIds.imdb, "tt1375666");
+    assert.equal(firstEvents[2].playback.durationMs, 8_880_000);
     assert.equal(getStore()?.lastHistoryViewedAt, viewedAt2);
 
     // Second run with the same history should emit no duplicate history events
     const secondRun = await plugin.run();
     const secondEvents = secondRun.filter(
-      (item) => item.type === "plex-viewing-event"
+      (item) => item.type === "plex-history"
     );
     assert.equal(secondEvents.length, 0);
   });
@@ -459,33 +623,35 @@ describe("PlexMediaServer", () => {
     });
 
     const data = await plugin.run();
-    const events = data.filter((item) => item.type === "plex-viewing-event");
+    const events = data.filter((item) => item.type === "plex-history");
 
     assert.equal(events.length, 55);
+    assert.equal(events[0].mediaType, "episode");
     assert.equal(events[0].episode.episode, 1);
+    assert.equal(events[54].mediaType, "episode");
     assert.equal(events[54].episode.episode, 55);
     assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 55 * 60);
   });
 
-  test("run advances history cursor across non-episode records without emitting them", async () => {
+  test("run advances history cursor across non-video records without emitting them", async () => {
     const baseTime = 1_766_300_000;
 
     mockPlex({
       sections: [],
       history: [
         {
-          historyKey: "/status/sessions/history/movie-2",
-          ratingKey: "m-2",
-          title: "Movie Two",
-          type: "movie",
+          historyKey: "/status/sessions/history/track-2",
+          ratingKey: "t-2",
+          title: "Track Two",
+          type: "track",
           viewedAt: baseTime + 120,
           accountID: 1,
         },
         {
-          historyKey: "/status/sessions/history/movie-1",
-          ratingKey: "m-1",
-          title: "Movie One",
-          type: "movie",
+          historyKey: "/status/sessions/history/track-1",
+          ratingKey: "t-1",
+          title: "Track One",
+          type: "track",
           viewedAt: baseTime + 60,
           accountID: 1,
         },
@@ -498,7 +664,7 @@ describe("PlexMediaServer", () => {
     });
 
     const data = await plugin.run();
-    const events = data.filter((item) => item.type === "plex-viewing-event");
+    const events = data.filter((item) => item.type === "plex-history");
 
     assert.equal(events.length, 0);
     assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 120);
@@ -537,7 +703,7 @@ describe("PlexMediaServer", () => {
       });
 
       const data = await plugin.run();
-      const events = data.filter((item) => item.type === "plex-viewing-event");
+      const events = data.filter((item) => item.type === "plex-history");
 
       assert.equal(events.length, 1);
       assert.equal(getStore()?.lastHistoryViewedAt, baseTime);
@@ -546,20 +712,12 @@ describe("PlexMediaServer", () => {
     }
   });
 
-  test("run still returns library and session metrics if history endpoint fails", async () => {
+  test("run still returns library and session events if history endpoint fails", async () => {
     mockPlex({ sections: [], historyStatus: 500 });
     const { plugin } = createPlugin();
 
     const data = await plugin.run();
 
-    assert.deepEqual(data, [
-      {
-        type: "plex-sessions",
-        name: "Plex Media Server",
-        plexVersion: "1.2.3",
-        active_streams: 0,
-        transcode_count: 0,
-      },
-    ]);
+    assert.deepEqual(data, []);
   });
 });

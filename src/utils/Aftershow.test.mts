@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 
 import {
   Aftershow,
-  isPlexViewingEvent,
+  isPlexHistoryEvent,
   type AftershowStoreData,
   type AftershowStoreLike,
 } from "./Aftershow.mts";
-import type { PlexViewingEvent } from "../plugins/plex-media-server.mts";
+import type { PlexHistoryEvent } from "../plugins/plex-media-server.mts";
 
 function createMemoryStore(initial?: AftershowStoreData): AftershowStoreLike {
   let value = initial;
@@ -22,15 +22,18 @@ function createMemoryStore(initial?: AftershowStoreData): AftershowStoreLike {
   };
 }
 
-function makeViewingEvent(
-  overrides: Partial<PlexViewingEvent> = {}
-): PlexViewingEvent {
+type EpisodeHistoryEvent = Extract<PlexHistoryEvent, { mediaType: "episode" }>;
+type MovieHistoryEvent = Extract<PlexHistoryEvent, { mediaType: "movie" }>;
+
+function makeHistoryEvent(
+  overrides: Partial<EpisodeHistoryEvent> = {}
+): EpisodeHistoryEvent {
   return {
-    type: "plex-viewing-event",
+    type: "plex-history",
+    mediaType: "episode",
     name: "Severance - S01E01 - Good News About Hell",
     plexVersion: "1.41.0",
     serverMachineIdentifier: "server-1",
-    eventKind: "history",
     eventId: "history:server-1:/status/sessions/history/1",
     occurredAt: "2026-12-19T08:00:00.000Z",
     user: { id: "1", name: "thomas" },
@@ -50,15 +53,46 @@ function makeViewingEvent(
   };
 }
 
-describe("isPlexViewingEvent", () => {
-  test("recognizes valid plex-viewing-event payloads and rejects others", () => {
-    assert.equal(isPlexViewingEvent(makeViewingEvent()), true);
+function makeMovieHistoryEvent(
+  overrides: Partial<MovieHistoryEvent> = {}
+): MovieHistoryEvent {
+  return {
+    type: "plex-history",
+    mediaType: "movie",
+    name: "Inception (2010)",
+    plexVersion: "1.41.0",
+    serverMachineIdentifier: "server-1",
+    eventId: "history:server-1:/status/sessions/history/2",
+    occurredAt: "2026-12-19T08:00:00.000Z",
+    user: { id: "1", name: "thomas" },
+    playback: { viewedAt: "2026-12-19T08:00:00.000Z" },
+    movie: {
+      ratingKey: "9001",
+      title: "Inception",
+      year: 2010,
+      externalIds: { imdb: "tt1375666", guids: ["imdb://tt1375666"] },
+    },
+    ...overrides,
+  };
+}
+
+describe("isPlexHistoryEvent", () => {
+  test("recognizes valid plex-history payloads and rejects plex-session and others", () => {
+    assert.equal(isPlexHistoryEvent(makeHistoryEvent()), true);
+    assert.equal(isPlexHistoryEvent(makeMovieHistoryEvent()), true);
     assert.equal(
-      isPlexViewingEvent({ type: "plex-sessions", name: "Plex", active_streams: 1 }),
+      isPlexHistoryEvent({
+        ...makeMovieHistoryEvent(),
+        type: "plex-session",
+      }),
       false
     );
-    assert.equal(isPlexViewingEvent(null), false);
-    assert.equal(isPlexViewingEvent("string"), false);
+    assert.equal(
+      isPlexHistoryEvent({ type: "plex-sessions", name: "Plex", active_streams: 1 }),
+      false
+    );
+    assert.equal(isPlexHistoryEvent(null), false);
+    assert.equal(isPlexHistoryEvent("string"), false);
   });
 });
 
@@ -66,7 +100,7 @@ describe("Aftershow", () => {
   let requests: Array<{
     url: string;
     headers: Record<string, string>;
-    body: { source: string; events: PlexViewingEvent[] };
+    body: { source: string; events: PlexHistoryEvent[] };
   }>;
   let statuses: Array<number | Error>;
 
@@ -95,24 +129,25 @@ describe("Aftershow", () => {
     const integration = new Aftershow({ url: "", apiKey: "", store: null });
     assert.equal(integration.enabled, false);
 
-    integration.send("plex-media-server", [makeViewingEvent()]);
+    integration.send("plex-media-server", [makeHistoryEvent()]);
     assert.equal(integration.size, 0);
 
     await integration.flush();
     assert.equal(requests.length, 0);
   });
 
-  test("filters plugin output to plex-viewing-event entries and posts them with Bearer auth", async () => {
+  test("filters plugin output to plex-history entries and posts them with Bearer auth", async () => {
     const integration = new Aftershow({
       url: "https://example.supabase.co/functions/v1/plex-events",
       apiKey: "secret-token",
       store: null,
     });
 
-    const event = makeViewingEvent();
+    const event = makeHistoryEvent();
     integration.send("plex-media-server", [
       { type: "show-library", name: "TV Shows", count: 10 },
       { type: "plex-sessions", name: "Plex", active_streams: 1 },
+      { ...makeMovieHistoryEvent(), type: "plex-session" },
       event,
     ]);
     integration.send("philips-hue", [{ type: "light", name: "Desk", state: 1 }]);
@@ -143,18 +178,16 @@ describe("Aftershow", () => {
 
     integration.send(
       "plex-media-server",
-      makeViewingEvent({
-        eventKind: "session",
-        eventId: "session:server-1:1:2001:tv",
-        playback: { progress: 0.5 },
+      makeHistoryEvent({
+        eventId: "history:server-1:1",
+        playback: { durationMs: 1_000 },
       })
     );
     integration.send(
       "plex-media-server",
-      makeViewingEvent({
-        eventKind: "session",
-        eventId: "session:server-1:1:2001:tv",
-        playback: { progress: 0.95 },
+      makeHistoryEvent({
+        eventId: "history:server-1:1",
+        playback: { durationMs: 2_000 },
       })
     );
 
@@ -163,7 +196,7 @@ describe("Aftershow", () => {
     await integration.flush();
 
     assert.equal(requests[0].body.events.length, 1);
-    assert.equal(requests[0].body.events[0].playback.progress, 0.95);
+    assert.equal(requests[0].body.events[0].playback.durationMs, 2_000);
   });
 
   test("requeues events on transient 5xx or network failures and drops on 4xx", async () => {
@@ -174,8 +207,8 @@ describe("Aftershow", () => {
       store: null,
     });
 
-    const first = makeViewingEvent({ eventId: "history:1" });
-    const second = makeViewingEvent({ eventId: "history:2" });
+    const first = makeHistoryEvent({ eventId: "history:1" });
+    const second = makeHistoryEvent({ eventId: "history:2" });
     integration.send("plex-media-server", [first, second]);
 
     statuses.push(503);
@@ -198,24 +231,21 @@ describe("Aftershow", () => {
       store: null,
     });
 
-    const stale = makeViewingEvent({
-      eventKind: "session",
-      eventId: "session:server-1:1:2001:tv",
-      playback: { progress: 0.4 },
+    const stale = makeHistoryEvent({
+      eventId: "history:server-1:1",
+      playback: { durationMs: 1_000 },
     });
-    const newer = makeViewingEvent({
-      eventKind: "session",
-      eventId: "session:server-1:1:2001:tv",
-      playback: { progress: 0.95 },
+    const newer = makeHistoryEvent({
+      eventId: "history:server-1:1",
+      playback: { durationMs: 2_000 },
     });
-    const other = makeViewingEvent({
-      eventKind: "history",
+    const other = makeHistoryEvent({
       eventId: "history:server-1:99",
     });
 
     mock.restoreAll();
     let attempt = 0;
-    const sentPayloads: Array<{ source: string; events: PlexViewingEvent[] }> = [];
+    const sentPayloads: Array<{ source: string; events: PlexHistoryEvent[] }> = [];
     mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
       attempt++;
       sentPayloads.push(JSON.parse(init.body as string));
@@ -238,11 +268,11 @@ describe("Aftershow", () => {
     assert.deepEqual(
       sentPayloads[1].events.map((event) => ({
         eventId: event.eventId,
-        progress: event.playback.progress,
+        durationMs: event.playback.durationMs,
       })),
       [
-        { eventId: "history:server-1:99", progress: undefined },
-        { eventId: "session:server-1:1:2001:tv", progress: 0.95 },
+        { eventId: "history:server-1:99", durationMs: undefined },
+        { eventId: "history:server-1:1", durationMs: 2_000 },
       ]
     );
   });
@@ -255,7 +285,7 @@ describe("Aftershow", () => {
       store,
     });
 
-    const event = makeViewingEvent({ eventId: "history:persist-1" });
+    const event = makeHistoryEvent({ eventId: "history:persist-1" });
     firstInstance.send("plex-media-server", [event]);
     statuses.push(503);
     await firstInstance.flush();
@@ -294,7 +324,7 @@ describe("Aftershow", () => {
     mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
       call++;
       const payload = JSON.parse(init.body as string) as {
-        events: PlexViewingEvent[];
+        events: PlexHistoryEvent[];
       };
       const ids = payload.events.map((e) => e.eventId).join(",");
       order.push(`start:${ids}`);
@@ -307,11 +337,11 @@ describe("Aftershow", () => {
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
 
-    integration.send("plex-media-server", makeViewingEvent({ eventId: "e1" }));
+    integration.send("plex-media-server", makeHistoryEvent({ eventId: "e1" }));
     const firstFlush = integration.flush();
 
     // Queue another event and invoke a concurrent flush (e.g. shutdown)
-    integration.send("plex-media-server", makeViewingEvent({ eventId: "e2" }));
+    integration.send("plex-media-server", makeHistoryEvent({ eventId: "e2" }));
     let secondFinished = false;
     const secondFlush = integration.flush().then(() => {
       secondFinished = true;
@@ -350,18 +380,18 @@ describe("Aftershow", () => {
     });
 
     integration.send("plex-media-server", [
-      makeViewingEvent({ eventId: "e1" }),
-      makeViewingEvent({ eventId: "e2" }),
+      makeHistoryEvent({ eventId: "e1" }),
+      makeHistoryEvent({ eventId: "e2" }),
     ]);
 
     const flushPromise = integration.flush();
 
     // Send a new event while e1 is in flight and e2 is still pending
-    integration.send("plex-media-server", makeViewingEvent({ eventId: "e3" }));
+    integration.send("plex-media-server", makeHistoryEvent({ eventId: "e3" }));
 
     const persistedDuringFlush = JSON.parse(
       store.get()?.pendingEvents ?? "[]"
-    ) as PlexViewingEvent[];
+    ) as PlexHistoryEvent[];
     assert.deepEqual(
       persistedDuringFlush.map((e) => e.eventId),
       ["e1", "e2", "e3"]
@@ -373,7 +403,7 @@ describe("Aftershow", () => {
     // After e1 and e2 are acknowledged, only e3 remains persisted until flushed
     const persistedAfterFirstFlush = JSON.parse(
       store.get()?.pendingEvents ?? "[]"
-    ) as PlexViewingEvent[];
+    ) as PlexHistoryEvent[];
     assert.deepEqual(
       persistedAfterFirstFlush.map((e) => e.eventId),
       ["e3"]
@@ -392,9 +422,9 @@ describe("Aftershow", () => {
     });
 
     integration.send("plex-media-server", [
-      makeViewingEvent({ eventId: "history:1" }),
-      makeViewingEvent({ eventId: "history:2" }),
-      makeViewingEvent({ eventId: "history:3" }),
+      makeHistoryEvent({ eventId: "history:1" }),
+      makeHistoryEvent({ eventId: "history:2" }),
+      makeHistoryEvent({ eventId: "history:3" }),
     ]);
 
     await integration.flush();

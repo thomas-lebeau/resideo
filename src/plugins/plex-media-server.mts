@@ -27,14 +27,6 @@ type PhotoLibrary = AbstractLibrary & {
   type: typeof TYPE.Photo;
 };
 
-type Sessions = {
-  type: typeof TYPE.Sessions;
-  name: string;
-  plexVersion: string;
-  active_streams: number;
-  transcode_count: number;
-};
-
 export type PlexExternalIds = {
   imdb?: string;
   tvdb?: number;
@@ -60,22 +52,44 @@ export type PlexEpisodeMetadata = {
   externalIds: PlexExternalIds;
 };
 
-export type PlexViewingEvent = {
-  type: typeof TYPE.ViewingEvent;
+export type PlexMovieMetadata = {
+  ratingKey?: string;
+  title: string;
+  year?: number;
+  originallyAvailableAt?: string;
+  durationMs?: number;
+  externalIds: PlexExternalIds;
+};
+
+export type PlexStreamMetadata = {
+  bandwidthKbps?: number;
+  location?: "lan" | "wan";
+  decision: "direct_play" | "direct_stream" | "transcode";
+  videoResolution?: string;
+  bitrateKbps?: number;
+  videoCodec?: string;
+  audioCodec?: string;
+  audioChannels?: number;
+  container?: string;
+  transcode?: {
+    videoDecision?: string;
+    audioDecision?: string;
+    subtitleDecision?: string;
+    speed?: number;
+    throttled?: boolean;
+    hwAccelerated?: boolean;
+  };
+};
+
+type PlexPlaybackEventBase = {
   name: string;
   plexVersion: string;
   serverMachineIdentifier: string;
-  eventKind: "history" | "session";
   eventId: string;
   occurredAt: string;
   user: {
     id: string;
     name?: string;
-  };
-  player?: {
-    state: "playing" | "paused" | "stopped" | "buffering";
-    machineIdentifier: string;
-    platform: string;
   };
   playback: {
     viewOffsetMs?: number;
@@ -84,19 +98,50 @@ export type PlexViewingEvent = {
     viewCount?: number;
     viewedAt?: string;
   };
-  show: PlexShowMetadata;
-  episode: PlexEpisodeMetadata;
 };
 
-export type PlexPluginData = Library | Sessions | PlexViewingEvent;
+type PlexSessionEventFields = PlexPlaybackEventBase & {
+  type: typeof TYPE.Session;
+  player: {
+    state: "playing" | "paused" | "stopped" | "buffering";
+    machineIdentifier: string;
+    platform: string;
+    product?: string;
+    device?: string;
+    title?: string;
+    local?: boolean;
+    relayed?: boolean;
+  };
+  stream: PlexStreamMetadata;
+};
+
+type PlexHistoryEventFields = PlexPlaybackEventBase & {
+  type: typeof TYPE.History;
+};
+
+type PlexMediaPayload =
+  | {
+      mediaType: "episode";
+      show: PlexShowMetadata;
+      episode: PlexEpisodeMetadata;
+    }
+  | {
+      mediaType: "movie";
+      movie: PlexMovieMetadata;
+    };
+
+export type PlexSessionEvent = PlexSessionEventFields & PlexMediaPayload;
+export type PlexHistoryEvent = PlexHistoryEventFields & PlexMediaPayload;
+
+export type PlexPluginData = Library | PlexSessionEvent | PlexHistoryEvent;
 
 const TYPE = {
   Movie: "movie-library",
   Show: "show-library",
   Music: "music-library",
   Photo: "photo-library",
-  Sessions: "plex-sessions",
-  ViewingEvent: "plex-viewing-event",
+  Session: "plex-session",
+  History: "plex-history",
 } as const;
 
 /**
@@ -195,6 +240,91 @@ function formatEpisodeLabel(
       : undefined;
 
   return [showTitle, code, episodeTitle].filter(Boolean).join(" - ");
+}
+
+function formatMovieLabel(title: string, year?: number): string {
+  return year !== undefined ? `${title} (${year})` : title;
+}
+
+function getStreamDecision(
+  item: PlexSessionItem
+): "direct_play" | "direct_stream" | "transcode" {
+  const ts = item.TranscodeSession;
+  if (!ts) {
+    return "direct_play";
+  }
+
+  if (
+    ts.videoDecision === "transcode" ||
+    ts.audioDecision === "transcode" ||
+    ts.subtitleDecision === "burn"
+  ) {
+    return "transcode";
+  }
+
+  return "direct_stream";
+}
+
+function getSessionLocation(item: PlexSessionItem): "lan" | "wan" | undefined {
+  if (item.Session?.location === "lan" || item.Session?.location === "wan") {
+    return item.Session.location;
+  }
+  if (item.Player.local === true) {
+    return "lan";
+  }
+  if (item.Player.local === false) {
+    return "wan";
+  }
+  return undefined;
+}
+
+function isHwTranscode(ts?: PlexSessionItem["TranscodeSession"]): boolean {
+  if (!ts) {
+    return false;
+  }
+  return Boolean(
+    ts.transcodeHwFullPipeline ||
+      ts.transcodeHwDecoding ||
+      ts.transcodeHwEncoding
+  );
+}
+
+function buildStreamMetadata(item: PlexSessionItem): PlexStreamMetadata {
+  const decision = getStreamDecision(item);
+  const location = getSessionLocation(item);
+  const bandwidthKbps = item.Session?.bandwidth;
+  const media = item.Media?.[0];
+  const ts = item.TranscodeSession;
+
+  return {
+    ...(bandwidthKbps !== undefined ? { bandwidthKbps } : {}),
+    ...(location ? { location } : {}),
+    decision,
+    ...(media?.videoResolution
+      ? { videoResolution: media.videoResolution }
+      : {}),
+    ...(media?.bitrate !== undefined ? { bitrateKbps: media.bitrate } : {}),
+    ...(media?.videoCodec ? { videoCodec: media.videoCodec } : {}),
+    ...(media?.audioCodec ? { audioCodec: media.audioCodec } : {}),
+    ...(media?.audioChannels !== undefined
+      ? { audioChannels: media.audioChannels }
+      : {}),
+    ...(media?.container ? { container: media.container } : {}),
+    ...(ts
+      ? {
+          transcode: {
+            ...(ts.videoDecision ? { videoDecision: ts.videoDecision } : {}),
+            ...(ts.audioDecision ? { audioDecision: ts.audioDecision } : {}),
+            ...(ts.subtitleDecision
+              ? { subtitleDecision: ts.subtitleDecision }
+              : {}),
+            ...(ts.speed !== undefined ? { speed: ts.speed } : {}),
+            ...(ts.throttled !== undefined ? { throttled: ts.throttled } : {}),
+            hwAccelerated: isHwTranscode(ts),
+          },
+        }
+      : {}),
+  };
 }
 
 export class PlexMediaServer extends AbstractPlugin<
@@ -418,30 +548,123 @@ export class PlexMediaServer extends AbstractPlugin<
     return { show, episode };
   }
 
-  private async getSessionsAndEvents(
+  private async buildMovieMetadata(input: {
+    movieRatingKey?: string;
+    movieTitle: string;
+    year?: number;
+    originallyAvailableAt?: string;
+    durationMs?: number;
+    movieGuids?: Array<{ id: string }>;
+    movieLegacyGuid?: string;
+  }): Promise<PlexMovieMetadata> {
+    const movieMeta = await this.getMetadata(input.movieRatingKey);
+
+    const ratingKey = input.movieRatingKey ?? movieMeta?.ratingKey;
+    const year = input.year ?? movieMeta?.year;
+    const originallyAvailableAt =
+      input.originallyAvailableAt ?? movieMeta?.originallyAvailableAt;
+    const durationMs = input.durationMs ?? movieMeta?.duration;
+
+    return {
+      ...(ratingKey ? { ratingKey } : {}),
+      title: movieMeta?.title ?? input.movieTitle,
+      ...(year !== undefined ? { year } : {}),
+      ...(originallyAvailableAt ? { originallyAvailableAt } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      externalIds: parsePlexExternalIds(
+        movieMeta?.Guid ?? input.movieGuids,
+        movieMeta?.guid ?? input.movieLegacyGuid
+      ),
+    };
+  }
+
+  private async getSessionEvents(
     plexVersion: string,
     serverMachineIdentifier: string
-  ): Promise<{ sessions: Sessions; viewingEvents: PlexViewingEvent[] }> {
+  ): Promise<PlexSessionEvent[]> {
     const { Metadata: sessionItems = [] } =
       await this.fetch("/status/sessions");
 
-    const sessions: Sessions = {
-      type: TYPE.Sessions,
-      name: "Plex Media Server",
-      plexVersion,
-      active_streams: sessionItems.length,
-      transcode_count: sessionItems.filter(
-        ({ TranscodeSession }) =>
-          TranscodeSession?.videoDecision === "transcode" ||
-          TranscodeSession?.audioDecision === "transcode"
-      ).length,
-    };
-
-    const viewingEvents: PlexViewingEvent[] = [];
+    const sessionEvents: PlexSessionEvent[] = [];
     const nowIso = new Date().toISOString();
 
     for (const item of sessionItems) {
-      if (item.type !== "episode") {
+      if (item.type !== "episode" && item.type !== "movie") {
+        continue;
+      }
+
+      const userId = String(item.User.id);
+      const user = {
+        id: userId,
+        ...(item.User.title ? { name: item.User.title } : {}),
+      };
+      const player = {
+        state: item.Player.state,
+        machineIdentifier: item.Player.machineIdentifier,
+        platform: item.Player.platform,
+        ...(item.Player.product ? { product: item.Player.product } : {}),
+        ...(item.Player.device ? { device: item.Player.device } : {}),
+        ...(item.Player.title ? { title: item.Player.title } : {}),
+        ...(item.Player.local !== undefined ? { local: item.Player.local } : {}),
+        ...(item.Player.relayed !== undefined
+          ? { relayed: item.Player.relayed }
+          : {}),
+      };
+      const stream = buildStreamMetadata(item);
+
+      if (item.type === "movie") {
+        const movieRatingKey = item.ratingKey ?? extractRatingKey(item.key);
+        const movie = await this.buildMovieMetadata({
+          ...(movieRatingKey ? { movieRatingKey } : {}),
+          movieTitle: item.title,
+          ...(item.year !== undefined ? { year: item.year } : {}),
+          ...(item.originallyAvailableAt
+            ? { originallyAvailableAt: item.originallyAvailableAt }
+            : {}),
+          ...(item.duration !== undefined ? { durationMs: item.duration } : {}),
+          ...(item.Guid ? { movieGuids: item.Guid } : {}),
+          ...(item.guid ? { movieLegacyGuid: item.guid } : {}),
+        });
+
+        const durationMs = item.duration ?? movie.durationMs;
+        const viewOffsetMs = item.viewOffset;
+        const progress =
+          durationMs && durationMs > 0 && viewOffsetMs !== undefined
+            ? Math.min(1, Math.max(0, viewOffsetMs / durationMs))
+            : undefined;
+
+        const eventKeyParts = [
+          "session",
+          serverMachineIdentifier,
+          userId,
+          movie.ratingKey ?? movie.title,
+          item.Player.machineIdentifier,
+        ];
+
+        sessionEvents.push({
+          type: TYPE.Session,
+          mediaType: "movie",
+          name: formatMovieLabel(movie.title, movie.year),
+          plexVersion,
+          serverMachineIdentifier,
+          eventId: eventKeyParts.join(":"),
+          occurredAt: nowIso,
+          user,
+          player,
+          stream,
+          playback: {
+            ...(viewOffsetMs !== undefined ? { viewOffsetMs } : {}),
+            ...(durationMs !== undefined ? { durationMs } : {}),
+            ...(progress !== undefined ? { progress } : {}),
+            ...(item.viewCount !== undefined
+              ? { viewCount: item.viewCount }
+              : {}),
+            ...(item.lastViewedAt !== undefined
+              ? { viewedAt: new Date(item.lastViewedAt * 1000).toISOString() }
+              : {}),
+          },
+          movie,
+        });
         continue;
       }
 
@@ -472,17 +695,18 @@ export class PlexMediaServer extends AbstractPlugin<
           ? Math.min(1, Math.max(0, viewOffsetMs / durationMs))
           : undefined;
 
-      const userId = String(item.User.id);
       const eventKeyParts = [
         "session",
         serverMachineIdentifier,
         userId,
-        episode.ratingKey ?? `${show.title}:${episode.season ?? ""}:${episode.episode ?? ""}`,
+        episode.ratingKey ??
+          `${show.title}:${episode.season ?? ""}:${episode.episode ?? ""}`,
         item.Player.machineIdentifier,
       ];
 
-      viewingEvents.push({
-        type: TYPE.ViewingEvent,
+      sessionEvents.push({
+        type: TYPE.Session,
+        mediaType: "episode",
         name: formatEpisodeLabel(
           show.title,
           episode.season,
@@ -491,18 +715,11 @@ export class PlexMediaServer extends AbstractPlugin<
         ),
         plexVersion,
         serverMachineIdentifier,
-        eventKind: "session",
         eventId: eventKeyParts.join(":"),
         occurredAt: nowIso,
-        user: {
-          id: userId,
-          ...(item.User.title ? { name: item.User.title } : {}),
-        },
-        player: {
-          state: item.Player.state,
-          machineIdentifier: item.Player.machineIdentifier,
-          platform: item.Player.platform,
-        },
+        user,
+        player,
+        stream,
         playback: {
           ...(viewOffsetMs !== undefined ? { viewOffsetMs } : {}),
           ...(durationMs !== undefined ? { durationMs } : {}),
@@ -517,13 +734,13 @@ export class PlexMediaServer extends AbstractPlugin<
       });
     }
 
-    return { sessions, viewingEvents };
+    return sessionEvents;
   }
 
   private async getHistoryEvents(
     plexVersion: string,
     serverMachineIdentifier: string
-  ): Promise<PlexViewingEvent[]> {
+  ): Promise<PlexHistoryEvent[]> {
     const stored = this.store.get();
     const defaultSince =
       Math.floor(Date.now() / 1000) - INITIAL_HISTORY_LOOKBACK_SECONDS;
@@ -614,18 +831,56 @@ export class PlexMediaServer extends AbstractPlugin<
       }
     }
 
-    const episodeHistory = unseenHistory.filter(
-      (item) => item.type === "episode"
+    const viewingHistory = unseenHistory.filter(
+      (item) => item.type === "episode" || item.type === "movie"
     );
 
-    const events: PlexViewingEvent[] = [];
+    const events: PlexHistoryEvent[] = [];
 
-    if (episodeHistory.length > 0) {
+    if (viewingHistory.length > 0) {
       const accounts = await this.getAccountsMap();
 
-      for (const item of episodeHistory) {
+      for (const item of viewingHistory) {
         const viewedAt = item.viewedAt!;
         const entryKey = this.getHistoryEntryKey(item);
+        const userId = String(item.accountID ?? "");
+        const userName = accounts.get(userId);
+        const viewedAtIso = new Date(viewedAt * 1000).toISOString();
+        const user = {
+          id: userId,
+          ...(userName ? { name: userName } : {}),
+        };
+
+        if (item.type === "movie") {
+          const movieRatingKey = item.ratingKey ?? extractRatingKey(item.key);
+          const movie = await this.buildMovieMetadata({
+            ...(movieRatingKey ? { movieRatingKey } : {}),
+            movieTitle: item.title,
+            ...(item.year !== undefined ? { year: item.year } : {}),
+            ...(item.originallyAvailableAt
+              ? { originallyAvailableAt: item.originallyAvailableAt }
+              : {}),
+          });
+
+          events.push({
+            type: TYPE.History,
+            mediaType: "movie",
+            name: formatMovieLabel(movie.title, movie.year),
+            plexVersion,
+            serverMachineIdentifier,
+            eventId: `history:${serverMachineIdentifier}:${entryKey}`,
+            occurredAt: viewedAtIso,
+            user,
+            playback: {
+              ...(movie.durationMs !== undefined
+                ? { durationMs: movie.durationMs }
+                : {}),
+              viewedAt: viewedAtIso,
+            },
+            movie,
+          });
+          continue;
+        }
 
         const showTitle = item.grandparentTitle ?? item.title;
         const showRatingKey =
@@ -646,12 +901,9 @@ export class PlexMediaServer extends AbstractPlugin<
             : {}),
         });
 
-        const userId = String(item.accountID ?? "");
-        const userName = accounts.get(userId);
-        const viewedAtIso = new Date(viewedAt * 1000).toISOString();
-
         events.push({
-          type: TYPE.ViewingEvent,
+          type: TYPE.History,
+          mediaType: "episode",
           name: formatEpisodeLabel(
             show.title,
             episode.season,
@@ -660,13 +912,9 @@ export class PlexMediaServer extends AbstractPlugin<
           ),
           plexVersion,
           serverMachineIdentifier,
-          eventKind: "history",
           eventId: `history:${serverMachineIdentifier}:${entryKey}`,
           occurredAt: viewedAtIso,
-          user: {
-            id: userId,
-            ...(userName ? { name: userName } : {}),
-          },
+          user,
           playback: {
             ...(episode.durationMs !== undefined
               ? { durationMs: episode.durationMs }
@@ -717,14 +965,16 @@ export class PlexMediaServer extends AbstractPlugin<
       }
     }
 
-    const { sessions, viewingEvents: sessionEvents } =
-      await this.getSessionsAndEvents(version, machineIdentifier ?? "");
+    const sessionEvents = await this.getSessionEvents(
+      version,
+      machineIdentifier ?? ""
+    );
     const historyEvents = await this.getHistoryEvents(
       version,
       machineIdentifier ?? ""
     );
 
-    results.push(sessions, ...historyEvents, ...sessionEvents);
+    results.push(...historyEvents, ...sessionEvents);
 
     return results;
   }
@@ -791,15 +1041,39 @@ type PlexSessionItem = {
     state: "playing" | "paused" | "stopped" | "buffering";
     machineIdentifier: string;
     platform: string;
+    product?: string;
+    device?: string;
+    title?: string;
+    local?: boolean;
+    relayed?: boolean;
   };
+  Session?: {
+    id?: string;
+    bandwidth?: number;
+    location?: "lan" | "wan";
+  };
+  Media?: Array<{
+    bitrate?: number;
+    videoResolution?: string;
+    videoCodec?: string;
+    audioCodec?: string;
+    audioChannels?: number;
+    container?: string;
+  }>;
   User: {
     id: string;
     title: string;
   };
   // Omitted when the stream is played directly, without transcoding
   TranscodeSession?: {
-    audioDecision: "copy" | "transcode";
-    videoDecision: "copy" | "transcode";
+    audioDecision?: "copy" | "transcode";
+    videoDecision?: "copy" | "transcode";
+    subtitleDecision?: "copy" | "transcode" | "burn";
+    speed?: number;
+    throttled?: boolean;
+    transcodeHwFullPipeline?: boolean;
+    transcodeHwDecoding?: string;
+    transcodeHwEncoding?: string;
   };
   title: string;
   type: "movie" | "episode" | "track" | "photo" | "clip";
@@ -823,6 +1097,7 @@ type PlexHistoryItem = {
   grandparentTitle?: string;
   parentIndex?: number;
   index?: number;
+  year?: number;
   originallyAvailableAt?: string;
   viewedAt?: number;
   accountID?: number;

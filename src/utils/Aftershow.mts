@@ -1,7 +1,7 @@
 import { args } from "./args.mts";
 import { Logger } from "./Loggers.mts";
 import { Store } from "./store.mts";
-import type { PlexViewingEvent } from "../plugins/plex-media-server.mts";
+import type { PlexHistoryEvent } from "../plugins/plex-media-server.mts";
 
 const logger = new Logger("Aftershow");
 
@@ -34,29 +34,33 @@ const MAX_QUEUE_SIZE = 1_000;
 const MAX_BATCH_ENTRIES = 50;
 const REQUEST_TIMEOUT = 15_000;
 
-export function isPlexViewingEvent(value: unknown): value is PlexViewingEvent {
+export function isPlexHistoryEvent(value: unknown): value is PlexHistoryEvent {
   if (!value || typeof value !== "object") {
     return false;
   }
 
   const candidate = value as Record<string, unknown>;
-  return (
-    candidate.type === "plex-viewing-event" &&
-    typeof candidate.eventId === "string" &&
-    (candidate.eventKind === "history" || candidate.eventKind === "session") &&
-    typeof candidate.occurredAt === "string" &&
+  const hasEpisode =
     typeof candidate.show === "object" &&
     candidate.show !== null &&
     typeof candidate.episode === "object" &&
-    candidate.episode !== null
+    candidate.episode !== null;
+  const hasMovie =
+    typeof candidate.movie === "object" && candidate.movie !== null;
+
+  return (
+    candidate.type === "plex-history" &&
+    typeof candidate.eventId === "string" &&
+    typeof candidate.occurredAt === "string" &&
+    (hasEpisode || hasMovie)
   );
 }
 
 export class Aftershow {
   private readonly url: string | undefined;
   private readonly apiKey: string | undefined;
-  private readonly queue: Array<PlexViewingEvent> = [];
-  private pending: Array<PlexViewingEvent> = [];
+  private readonly queue: Array<PlexHistoryEvent> = [];
+  private pending: Array<PlexHistoryEvent> = [];
   private readonly maxQueueSize: number;
   private readonly maxBatchEntries: number;
   private readonly requestTimeout: number;
@@ -107,7 +111,7 @@ export class Aftershow {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
-          if (isPlexViewingEvent(item)) {
+          if (isPlexHistoryEvent(item)) {
             this.enqueue(item, false);
           }
         }
@@ -117,7 +121,7 @@ export class Aftershow {
     }
   }
 
-  private getAllUnsentEvents(): Array<PlexViewingEvent> {
+  private getAllUnsentEvents(): Array<PlexHistoryEvent> {
     if (this.pending.length === 0) {
       return this.queue;
     }
@@ -155,7 +159,7 @@ export class Aftershow {
     }
   }
 
-  private requeue(events: Array<PlexViewingEvent>) {
+  private requeue(events: Array<PlexHistoryEvent>) {
     const queuedIds = new Set(this.queue.map((event) => event.eventId));
     const toRestore = events.filter((event) => !queuedIds.has(event.eventId));
 
@@ -164,7 +168,7 @@ export class Aftershow {
     this.persistQueue();
   }
 
-  private enqueue(event: PlexViewingEvent, persist = true) {
+  private enqueue(event: PlexHistoryEvent, persist = true) {
     // Replace an older queued snapshot for the same eventId (e.g. active session progress)
     const existingIndex = this.queue.findIndex(
       (queued) => queued.eventId === event.eventId
@@ -197,7 +201,7 @@ export class Aftershow {
     let added = false;
 
     for (const item of items) {
-      if (isPlexViewingEvent(item)) {
+      if (isPlexHistoryEvent(item)) {
         this.enqueue(item, false);
         added = true;
       }
