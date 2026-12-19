@@ -1,8 +1,12 @@
 import readline from "node:readline/promises";
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { config } from "../utils/config.mts";
 import { getLatestVersion } from "../utils/getLatestVersion.mts";
+import { HTTP_TIMEOUT } from "../shared/timeout.mts";
 import semver from "semver";
 import logger from "../utils/Loggers.mts";
 
@@ -17,13 +21,20 @@ export type UpdateOptions = {
   isRoot?: boolean;
   fetchLatestVersion?: () => Promise<string>;
   confirm?: (question: string) => Promise<string>;
-  runCommand?: (command: string) => void;
+  runInstaller?: (
+    tag: string,
+    options: UpdateCommandOptions
+  ) => Promise<void> | void;
 };
+
+export function getInstallerUrl(tag: string): string {
+  return `https://raw.githubusercontent.com/thomas-lebeau/resideo/${tag}/scripts/install.sh`;
+}
 
 /**
  * Runs the installer from the release tag rather than `main`, so the script
  * matches the release being installed. `tag` must be validated by
- * `getLatestVersion()`, as it is interpolated into a shell command.
+ * `getLatestVersion()`.
  */
 export function getUpdateCommand(
   tag: string,
@@ -33,7 +44,7 @@ export function getUpdateCommand(
   const runner = isRoot ? "bash" : "sudo bash";
   const scriptArgs = yes ? " -s -- --yes" : "";
 
-  return `curl -fsSL https://raw.githubusercontent.com/thomas-lebeau/resideo/${tag}/scripts/install.sh | ${runner}${scriptArgs}`;
+  return `curl -fsSL ${getInstallerUrl(tag)} | ${runner}${scriptArgs}`;
 }
 
 async function promptQuestion(question: string): Promise<string> {
@@ -49,10 +60,41 @@ async function promptQuestion(question: string): Promise<string> {
   }
 }
 
-function runShellCommand(command: string): void {
-  execFileSync("bash", ["-o", "pipefail", "-c", command], {
-    stdio: "inherit",
+async function runDefaultInstaller(
+  tag: string,
+  options: UpdateCommandOptions
+): Promise<void> {
+  const { yes = false, isRoot = false } = options;
+  const response = await fetch(getInstallerUrl(tag), {
+    signal: AbortSignal.timeout(HTTP_TIMEOUT),
   });
+
+  if (!response.ok) {
+    throw new Error(
+      `Could not download installer for ${tag}: HTTP ${response.status} ${response.statusText}`.trim()
+    );
+  }
+
+  const script = await response.text();
+  if (!script.trim()) {
+    throw new Error(`Downloaded empty installer script for ${tag}`);
+  }
+
+  const tempDir = mkdtempSync(join(tmpdir(), "raspberry-home-monitor-update-"));
+  const scriptPath = join(tempDir, "install.sh");
+
+  try {
+    writeFileSync(scriptPath, script, { mode: 0o700 });
+    const scriptArgs = yes ? [scriptPath, "--yes"] : [scriptPath];
+
+    if (isRoot) {
+      execFileSync("bash", scriptArgs, { stdio: "inherit" });
+    } else {
+      execFileSync("sudo", ["bash", ...scriptArgs], { stdio: "inherit" });
+    }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 }
 
 export async function update(options: UpdateOptions = {}) {
@@ -62,7 +104,7 @@ export async function update(options: UpdateOptions = {}) {
     isRoot = process.getuid?.() === 0,
     fetchLatestVersion = getLatestVersion,
     confirm = promptQuestion,
-    runCommand = runShellCommand,
+    runInstaller = runDefaultInstaller,
   } = options;
 
   const latestVersion = await fetchLatestVersion();
@@ -71,9 +113,11 @@ export async function update(options: UpdateOptions = {}) {
     return;
   }
 
-  const updateCommand = getUpdateCommand(latestVersion, { yes, isRoot });
+  const commandOptions = { yes, isRoot };
 
   if (!yes) {
+    const updateCommand = getUpdateCommand(latestVersion, commandOptions);
+
     logger.info(`
 New version available: ${latestVersion}
 
@@ -97,5 +141,5 @@ ${updateCommand}
     logger.info(`Updating from v${currentVersion} to ${latestVersion}...`);
   }
 
-  runCommand(updateCommand);
+  await runInstaller(latestVersion, commandOptions);
 }

@@ -6,7 +6,9 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/raspberry-home-monitor --update --yes
-TimeoutStartSec=10min
+# Individual network and lock operations enforce their own timeouts; leave
+# systemd's oneshot start timeout unbounded so an in-progress install/rollback
+# is never killed externally.
 
 # Logging
 StandardOutput=journal
