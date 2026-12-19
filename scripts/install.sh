@@ -96,6 +96,35 @@ else
     exit 1
 fi
 
+# Acquire a shared lock so concurrent manual installs and timer updates cannot overlap
+mkdir -p "$INSTALL_DIR"
+LOCK_FILE="$INSTALL_DIR/.${BINARY_NAME}.lock"
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK_FILE"
+    if ! flock -n 9; then
+        echo -e "${YELLOW}Another installation or update is already in progress, waiting for lock...${NC}"
+        if ! flock -w 300 9; then
+            echo -e "${RED}Error: Timed out waiting for installation lock ($LOCK_FILE)${NC}" >&2
+            exit 1
+        fi
+    fi
+else
+    LOCK_DIR="${LOCK_FILE}.d"
+    WAIT_SECONDS=0
+    while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+        if [ "$WAIT_SECONDS" -eq 0 ]; then
+            echo -e "${YELLOW}Another installation or update is already in progress, waiting for lock...${NC}"
+        fi
+        if [ "$WAIT_SECONDS" -ge 300 ]; then
+            echo -e "${RED}Error: Timed out waiting for installation lock ($LOCK_DIR)${NC}" >&2
+            exit 1
+        fi
+        sleep 1
+        WAIT_SECONDS=$((WAIT_SECONDS + 1))
+    done
+    trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+fi
+
 echo ""
 echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
 echo -e "${BLUE}  Step 1: Installing Binary${NC}"
