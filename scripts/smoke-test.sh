@@ -15,6 +15,10 @@ cd "$dir"
 
 echo "Smoke-testing $(basename "$archive") with Node $(node --version) on $(uname -m)"
 
+test -f raspberry-home-monitor.service
+test -f raspberry-home-monitor-update.service
+test -f raspberry-home-monitor-update.timer
+
 ./raspberry-home-monitor --version
 ./raspberry-home-monitor --list-plugins
 

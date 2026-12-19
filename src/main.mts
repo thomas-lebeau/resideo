@@ -70,7 +70,7 @@ async function main(): Promise<void> {
   }
 
   if (args.values.update) {
-    return await update();
+    return await update({ yes: args.values.yes });
   }
 
   const unknownPluginSlugs = getUnknownPluginSlugs();

@@ -29,6 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/thomas-lebeau/resideo/main/scripts/
 The installer will:
 - Download and install the latest release binary to `/usr/local/bin`
 - Install systemd service file to `/etc/systemd/system/`
+- Install and enable the daily auto-update timer (`raspberry-home-monitor-update.timer`)
 
 **First-time installation:**
 After running the installer, you need to:
@@ -45,10 +46,13 @@ After running the installer, you need to:
    ```
 
 **Updates:**
-When updating an existing installation, the service file is preserved. Just restart the service to apply the update:
+Automatic updates are enabled by default via a daily systemd timer (`raspberry-home-monitor-update.timer` with a randomized delay of up to 1 hour). When a newer GitHub release is available, `raspberry-home-monitor-update.service` runs `raspberry-home-monitor --update --yes` as root to update the binary and restart the service (while keeping `raspberry-home-monitor.service` unprivileged).
+
+You can also update manually at any time:
 ```bash
-sudo systemctl restart raspberry-home-monitor
+raspberry-home-monitor --update
 ```
+When updating an existing installation, your `raspberry-home-monitor.service` file and any custom timer schedule are preserved.
 
 The service runs continuously and collects data every minute automatically.
 
@@ -68,6 +72,25 @@ sudo systemctl restart raspberry-home-monitor
 
 # Disable auto-start on boot
 sudo systemctl disable raspberry-home-monitor
+```
+
+### Managing Automatic Updates
+
+```bash
+# Check next scheduled update check
+sudo systemctl status raspberry-home-monitor-update.timer
+
+# View auto-update logs
+sudo journalctl -u raspberry-home-monitor-update
+
+# Trigger an update check immediately
+sudo systemctl start raspberry-home-monitor-update.service
+
+# Customize the update schedule
+sudo systemctl edit raspberry-home-monitor-update.timer
+
+# Disable automatic updates
+sudo systemctl disable --now raspberry-home-monitor-update.timer
 ```
 
 ### Customizing the Service
@@ -210,6 +233,7 @@ raspberry-home-monitor --env ~/.path/to/.env
 - `--no-plugin` `-x`: Exclude specific plugin(s). Can be specified multiple times. Example: `raspberry-home-monitor --no-plugin fast-speed-test`. Applied after `--plugin`, so a plugin passed to both is excluded.
 - `--dry-run` `-d`: Run in dry-run mode (no data will be sent to Datadog)
 - `--update` `-u`: Update the application
+- `--yes` `-y`: Skip confirmation prompts (used with `--update`)
 - `--setup` `-s`: Setup the plugins authentication tokens
 - `--clear-store` `-S`: Clear the plugin store (stored authentication tokens, etc.)
 - `--help` `-h`: Display help information

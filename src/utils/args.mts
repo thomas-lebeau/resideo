@@ -72,6 +72,13 @@ export const argsConfig = {
     default: false,
     description: "Update the application",
   },
+  yes: {
+    type: "boolean",
+    short: "y",
+    multiple: false,
+    default: false,
+    description: "Skip confirmation prompts (used with --update)",
+  },
 } as const satisfies {
   [longOption: string]: ParseArgsOptionDescriptor & { description?: string };
 };
