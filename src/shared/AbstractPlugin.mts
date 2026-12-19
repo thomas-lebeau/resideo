@@ -1,3 +1,4 @@
+import { args } from "../utils/args.mts";
 import { Logger } from "../utils/Loggers.mts";
 import { Store } from "../utils/store.mts";
 import { toKebabCase } from "./toKebabCase.mts";
@@ -91,6 +92,13 @@ export abstract class AbstractPlugin<
    */
   public readonly logger: Logger = (this.constructor as typeof AbstractPlugin)
     .logger;
+
+  /**
+   * True when running with `--dry-run` (no external data is sent).
+   */
+  protected get isDryRun(): boolean {
+    return args.values["dry-run"];
+  }
 
   constructor(keys: U) {
     for (const key of keys) {

@@ -3,6 +3,7 @@
 import "source-map-support/register.js";
 
 import datadog from "./utils/Datadog.mts";
+import aftershow from "./utils/Aftershow.mts";
 import logger from "./utils/Loggers.mts";
 
 import { args } from "./utils/args.mts";
@@ -34,10 +35,11 @@ async function main(): Promise<void> {
 
       if (data) {
         datadog.send(Plugin.slug, data);
+        aftershow.send(Plugin.slug, data);
       }
     });
 
-    await datadog.flush();
+    await Promise.all([datadog.flush(), aftershow.flush()]);
   }
 
   async function shutdown() {
@@ -50,7 +52,7 @@ async function main(): Promise<void> {
     clearTimeout(timeout);
 
     await forEachPlugin(async (plugin) => plugin.stop());
-    await datadog.flush();
+    await Promise.all([datadog.flush(), aftershow.flush()]);
 
     logger.info("Shutting down...");
 
@@ -111,7 +113,7 @@ main().catch(async (error) => {
   try {
     // Best effort: don't let a stalled request delay the exit
     await Promise.race([
-      datadog.flush(),
+      Promise.all([datadog.flush(), aftershow.flush()]),
       new Promise((resolve) => setTimeout(resolve, FLUSH_TIMEOUT)),
     ]);
   } finally {
