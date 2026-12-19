@@ -1,0 +1,16 @@
+[Unit]
+Description=Auto-update Raspberry Home Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/raspberry-home-monitor --update --yes
+# Individual network and lock operations enforce their own timeouts; leave
+# systemd's oneshot start timeout unbounded so an in-progress install/rollback
+# is never killed externally.
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=raspberry-home-monitor-update
