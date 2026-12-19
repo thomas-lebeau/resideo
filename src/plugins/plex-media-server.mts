@@ -548,15 +548,29 @@ export class PlexMediaServer extends AbstractPlugin<
 
     const seenSet = new Set(seenAtCursor);
 
-    let historyItems: PlexHistoryItem[];
+    const historyItems: PlexHistoryItem[] = [];
     try {
-      const container = await this.fetch("/status/sessions/history/all", {
-        sort: "viewedAt:desc",
-        "X-Plex-Container-Start": "0",
-        "X-Plex-Container-Size": String(HISTORY_PAGE_SIZE),
-        "viewedAt>": String(Math.max(0, lastViewedAt - 1)),
-      });
-      historyItems = container.Metadata ?? [];
+      for (let start = 0; ; start += HISTORY_PAGE_SIZE) {
+        const container = await this.fetch("/status/sessions/history/all", {
+          sort: "viewedAt:desc",
+          "X-Plex-Container-Start": String(start),
+          "X-Plex-Container-Size": String(HISTORY_PAGE_SIZE),
+          "viewedAt>": String(Math.max(0, lastViewedAt - 1)),
+        });
+        const page = container.Metadata ?? [];
+        historyItems.push(...page);
+
+        const reachedTotal =
+          container.totalSize !== undefined &&
+          start + page.length >= container.totalSize;
+        const oldestViewedAt = page[page.length - 1]?.viewedAt;
+        const passedCursor =
+          oldestViewedAt !== undefined && oldestViewedAt < lastViewedAt;
+
+        if (page.length < HISTORY_PAGE_SIZE || reachedTotal || passedCursor) {
+          break;
+        }
+      }
     } catch (error) {
       this.logger.warn(
         `Could not fetch Plex playback history: ${error instanceof Error ? error.message : String(error)}`
@@ -800,6 +814,7 @@ type PlexHistoryItem = {
 
 type PlexHistoryResponse = {
   size: number;
+  totalSize?: number;
   Metadata?: Array<PlexHistoryItem>;
 };
 

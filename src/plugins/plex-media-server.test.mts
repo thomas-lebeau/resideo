@@ -84,9 +84,20 @@ function mockPlex({
       if (historyStatus !== 200) {
         return new Response(null, { status: historyStatus });
       }
-      container = history
-        ? { size: history.length, Metadata: history }
-        : { size: 0 };
+      if (!history) {
+        container = { size: 0, totalSize: 0 };
+      } else {
+        const start = Number(url.searchParams.get("X-Plex-Container-Start") ?? "0");
+        const size = Number(
+          url.searchParams.get("X-Plex-Container-Size") ?? String(history.length)
+        );
+        const page = history.slice(start, start + size);
+        container = {
+          size: page.length,
+          totalSize: history.length,
+          Metadata: page,
+        };
+      }
     } else if (url.pathname === "/accounts") {
       container = { size: accounts.length, Account: accounts };
     } else if (url.pathname.startsWith("/library/metadata/")) {
@@ -412,6 +423,47 @@ describe("PlexMediaServer", () => {
       (item) => item.type === "plex-viewing-event"
     );
     assert.equal(secondEvents.length, 0);
+  });
+
+  test("run paginates playback history beyond a single page before advancing cursor", async () => {
+    const baseTime = 1_766_200_000;
+    // 55 episodes sorted newest-first as returned by Plex
+    const history = Array.from({ length: 55 }, (_, i) => {
+      const episodeNumber = 55 - i;
+      return {
+        historyKey: `/status/sessions/history/${episodeNumber}`,
+        ratingKey: `ep-${episodeNumber}`,
+        grandparentRatingKey: "show-1",
+        grandparentTitle: "Long Show",
+        title: `Episode ${episodeNumber}`,
+        type: "episode",
+        parentIndex: 1,
+        index: episodeNumber,
+        viewedAt: baseTime + episodeNumber * 60,
+        accountID: 1,
+      };
+    });
+
+    mockPlex({
+      sections: [],
+      history,
+      metadata: {
+        "show-1": { ratingKey: "show-1", title: "Long Show", year: 2020 },
+      },
+    });
+
+    const { plugin, getStore } = createPlugin({
+      lastHistoryViewedAt: baseTime,
+      lastHistoryKeys: "[]",
+    });
+
+    const data = await plugin.run();
+    const events = data.filter((item) => item.type === "plex-viewing-event");
+
+    assert.equal(events.length, 55);
+    assert.equal(events[0].episode.episode, 1);
+    assert.equal(events[54].episode.episode, 55);
+    assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 55 * 60);
   });
 
   test("run still returns library and session metrics if history endpoint fails", async () => {
