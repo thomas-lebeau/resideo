@@ -327,6 +327,62 @@ describe("Aftershow", () => {
     assert.deepEqual(order, ["start:e1", "end:e1", "start:e2", "end:e2"]);
   });
 
+  test("keeps unacknowledged in-flight events persisted when send() runs during flush()", async () => {
+    const store = createMemoryStore();
+    const integration = new Aftershow({
+      url: "https://example.supabase.co/functions/v1/plex-events",
+      apiKey: "secret-token",
+      maxBatchEntries: 1,
+      store,
+    });
+
+    mock.restoreAll();
+    let releaseFirst!: () => void;
+    let call = 0;
+    mock.method(globalThis, "fetch", async () => {
+      call++;
+      if (call === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    integration.send("plex-media-server", [
+      makeViewingEvent({ eventId: "e1" }),
+      makeViewingEvent({ eventId: "e2" }),
+    ]);
+
+    const flushPromise = integration.flush();
+
+    // Send a new event while e1 is in flight and e2 is still pending
+    integration.send("plex-media-server", makeViewingEvent({ eventId: "e3" }));
+
+    const persistedDuringFlush = JSON.parse(
+      store.get()?.pendingEvents ?? "[]"
+    ) as PlexViewingEvent[];
+    assert.deepEqual(
+      persistedDuringFlush.map((e) => e.eventId),
+      ["e1", "e2", "e3"]
+    );
+
+    releaseFirst();
+    await flushPromise;
+
+    // After e1 and e2 are acknowledged, only e3 remains persisted until flushed
+    const persistedAfterFirstFlush = JSON.parse(
+      store.get()?.pendingEvents ?? "[]"
+    ) as PlexViewingEvent[];
+    assert.deepEqual(
+      persistedAfterFirstFlush.map((e) => e.eventId),
+      ["e3"]
+    );
+
+    await integration.flush();
+    assert.equal(store.get(), undefined);
+  });
+
   test("splits large queues into batches respecting maxBatchEntries", async () => {
     const integration = new Aftershow({
       url: "https://example.supabase.co/functions/v1/plex-events",

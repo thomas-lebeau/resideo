@@ -56,6 +56,7 @@ export class Aftershow {
   private readonly url: string | undefined;
   private readonly apiKey: string | undefined;
   private readonly queue: Array<PlexViewingEvent> = [];
+  private pending: Array<PlexViewingEvent> = [];
   private readonly maxQueueSize: number;
   private readonly maxBatchEntries: number;
   private readonly requestTimeout: number;
@@ -116,18 +117,32 @@ export class Aftershow {
     }
   }
 
-  private persistQueue(events: Array<PlexViewingEvent> = this.queue) {
+  private getAllUnsentEvents(): Array<PlexViewingEvent> {
+    if (this.pending.length === 0) {
+      return this.queue;
+    }
+
+    const queuedIds = new Set(this.queue.map((event) => event.eventId));
+    return [
+      ...this.pending.filter((event) => !queuedIds.has(event.eventId)),
+      ...this.queue,
+    ];
+  }
+
+  private persistQueue() {
     if (!this.store || args.values["dry-run"]) {
       return;
     }
 
-    if (events.length === 0) {
+    const unsent = this.getAllUnsentEvents();
+
+    if (unsent.length === 0) {
       this.store.clear();
       return;
     }
 
     this.store.set({
-      pendingEvents: JSON.stringify(events),
+      pendingEvents: JSON.stringify(unsent),
     });
   }
 
@@ -228,20 +243,19 @@ export class Aftershow {
       return true;
     }
 
-    const pending = this.queue.splice(0);
-
     if (args.values["dry-run"]) {
-      logger.debug("Aftershow batch", { events: pending });
+      const preview = this.queue.splice(0);
+      logger.debug("Aftershow batch", { events: preview });
       logger.info(
-        `Dry run mode, skipping sending ${pending.length} Plex viewing event(s) to Aftershow`
+        `Dry run mode, skipping sending ${preview.length} Plex viewing event(s) to Aftershow`
       );
       return true;
     }
 
-    let sent = 0;
+    this.pending = this.queue.splice(0);
 
-    for (let offset = 0; offset < pending.length; offset += this.maxBatchEntries) {
-      const batch = pending.slice(offset, offset + this.maxBatchEntries);
+    while (this.pending.length > 0) {
+      const batch = this.pending.slice(0, this.maxBatchEntries);
       let response: Response;
 
       try {
@@ -258,7 +272,8 @@ export class Aftershow {
           signal: AbortSignal.timeout(this.requestTimeout),
         });
       } catch (error) {
-        this.requeue(pending.slice(sent));
+        const unsent = this.pending.splice(0);
+        this.requeue(unsent);
         logger.error(
           new Error("Failed to send Plex viewing events to Aftershow", {
             cause: error,
@@ -272,7 +287,8 @@ export class Aftershow {
           `✅ Sent ${batch.length} Plex viewing event(s) to Aftershow`
         );
       } else if (isRetryable(response.status)) {
-        this.requeue(pending.slice(sent));
+        const unsent = this.pending.splice(0);
+        this.requeue(unsent);
         logger.error(
           new Error("Failed to send Plex viewing events to Aftershow", {
             cause: new Error(`HTTP error! status: ${response.status}`),
@@ -290,12 +306,10 @@ export class Aftershow {
         );
       }
 
-      sent += batch.length;
-      // Persist remaining unsent batches plus anything newly queued while in flight
-      this.persistQueue([...pending.slice(sent), ...this.queue]);
+      this.pending.splice(0, batch.length);
+      this.persistQueue();
     }
 
-    this.persistQueue();
     return true;
   }
 }
