@@ -578,8 +578,8 @@ export class PlexMediaServer extends AbstractPlugin<
       return [];
     }
 
-    const episodeHistory = historyItems
-      .filter((item) => item.type === "episode" && item.viewedAt !== undefined)
+    const unseenHistory = historyItems
+      .filter((item) => item.viewedAt !== undefined)
       .filter((item) => {
         const viewedAt = item.viewedAt!;
         if (viewedAt > lastViewedAt) {
@@ -591,20 +591,17 @@ export class PlexMediaServer extends AbstractPlugin<
         const key = this.getHistoryEntryKey(item);
         return !seenSet.has(key);
       })
-      // Emit oldest-first so downstream consumers process watch order naturally
+      // Process oldest-first so downstream consumers receive watch order naturally
       .sort((a, b) => (a.viewedAt ?? 0) - (b.viewedAt ?? 0));
 
-    if (episodeHistory.length === 0) {
+    if (unseenHistory.length === 0) {
       return [];
     }
-
-    const accounts = await this.getAccountsMap();
-    const events: PlexViewingEvent[] = [];
 
     let maxViewedAt = lastViewedAt;
     const keysAtMax = new Set(seenAtCursor);
 
-    for (const item of episodeHistory) {
+    for (const item of unseenHistory) {
       const viewedAt = item.viewedAt!;
       const entryKey = this.getHistoryEntryKey(item);
 
@@ -615,60 +612,79 @@ export class PlexMediaServer extends AbstractPlugin<
       } else if (viewedAt === maxViewedAt) {
         keysAtMax.add(entryKey);
       }
-
-      const showTitle = item.grandparentTitle ?? item.title;
-      const showRatingKey =
-        item.grandparentRatingKey ?? extractRatingKey(item.grandparentKey);
-      const episodeRatingKey = item.ratingKey ?? extractRatingKey(item.key);
-
-      const { show, episode } = await this.buildShowAndEpisodeMetadata({
-        ...(showRatingKey ? { showRatingKey } : {}),
-        showTitle,
-        ...(episodeRatingKey ? { episodeRatingKey } : {}),
-        episodeTitle: item.title,
-        ...(item.parentIndex !== undefined ? { season: item.parentIndex } : {}),
-        ...(item.index !== undefined ? { episode: item.index } : {}),
-        ...(item.originallyAvailableAt
-          ? { originallyAvailableAt: item.originallyAvailableAt }
-          : {}),
-      });
-
-      const userId = String(item.accountID ?? "");
-      const userName = accounts.get(userId);
-      const viewedAtIso = new Date(viewedAt * 1000).toISOString();
-
-      events.push({
-        type: TYPE.ViewingEvent,
-        name: formatEpisodeLabel(
-          show.title,
-          episode.season,
-          episode.episode,
-          episode.title
-        ),
-        plexVersion,
-        serverMachineIdentifier,
-        eventKind: "history",
-        eventId: `history:${serverMachineIdentifier}:${entryKey}`,
-        occurredAt: viewedAtIso,
-        user: {
-          id: userId,
-          ...(userName ? { name: userName } : {}),
-        },
-        playback: {
-          ...(episode.durationMs !== undefined
-            ? { durationMs: episode.durationMs }
-            : {}),
-          viewedAt: viewedAtIso,
-        },
-        show,
-        episode,
-      });
     }
 
-    this.store.set({
-      lastHistoryViewedAt: maxViewedAt,
-      lastHistoryKeys: JSON.stringify(Array.from(keysAtMax)),
-    });
+    const episodeHistory = unseenHistory.filter(
+      (item) => item.type === "episode"
+    );
+
+    const events: PlexViewingEvent[] = [];
+
+    if (episodeHistory.length > 0) {
+      const accounts = await this.getAccountsMap();
+
+      for (const item of episodeHistory) {
+        const viewedAt = item.viewedAt!;
+        const entryKey = this.getHistoryEntryKey(item);
+
+        const showTitle = item.grandparentTitle ?? item.title;
+        const showRatingKey =
+          item.grandparentRatingKey ?? extractRatingKey(item.grandparentKey);
+        const episodeRatingKey = item.ratingKey ?? extractRatingKey(item.key);
+
+        const { show, episode } = await this.buildShowAndEpisodeMetadata({
+          ...(showRatingKey ? { showRatingKey } : {}),
+          showTitle,
+          ...(episodeRatingKey ? { episodeRatingKey } : {}),
+          episodeTitle: item.title,
+          ...(item.parentIndex !== undefined
+            ? { season: item.parentIndex }
+            : {}),
+          ...(item.index !== undefined ? { episode: item.index } : {}),
+          ...(item.originallyAvailableAt
+            ? { originallyAvailableAt: item.originallyAvailableAt }
+            : {}),
+        });
+
+        const userId = String(item.accountID ?? "");
+        const userName = accounts.get(userId);
+        const viewedAtIso = new Date(viewedAt * 1000).toISOString();
+
+        events.push({
+          type: TYPE.ViewingEvent,
+          name: formatEpisodeLabel(
+            show.title,
+            episode.season,
+            episode.episode,
+            episode.title
+          ),
+          plexVersion,
+          serverMachineIdentifier,
+          eventKind: "history",
+          eventId: `history:${serverMachineIdentifier}:${entryKey}`,
+          occurredAt: viewedAtIso,
+          user: {
+            id: userId,
+            ...(userName ? { name: userName } : {}),
+          },
+          playback: {
+            ...(episode.durationMs !== undefined
+              ? { durationMs: episode.durationMs }
+              : {}),
+            viewedAt: viewedAtIso,
+          },
+          show,
+          episode,
+        });
+      }
+    }
+
+    if (!this.isDryRun) {
+      this.store.set({
+        lastHistoryViewedAt: maxViewedAt,
+        lastHistoryKeys: JSON.stringify(Array.from(keysAtMax)),
+      });
+    }
 
     return events;
   }

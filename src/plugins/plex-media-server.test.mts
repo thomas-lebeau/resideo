@@ -7,6 +7,7 @@ process.env.PLEX_TOKEN = "plex-token";
 const { PlexMediaServer, parsePlexExternalIds } = await import(
   "./plex-media-server.mts"
 );
+const { args } = await import("../utils/args.mts");
 
 const SECTIONS = [
   { key: 1, title: "Movies", type: "movie" },
@@ -464,6 +465,85 @@ describe("PlexMediaServer", () => {
     assert.equal(events[0].episode.episode, 1);
     assert.equal(events[54].episode.episode, 55);
     assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 55 * 60);
+  });
+
+  test("run advances history cursor across non-episode records without emitting them", async () => {
+    const baseTime = 1_766_300_000;
+
+    mockPlex({
+      sections: [],
+      history: [
+        {
+          historyKey: "/status/sessions/history/movie-2",
+          ratingKey: "m-2",
+          title: "Movie Two",
+          type: "movie",
+          viewedAt: baseTime + 120,
+          accountID: 1,
+        },
+        {
+          historyKey: "/status/sessions/history/movie-1",
+          ratingKey: "m-1",
+          title: "Movie One",
+          type: "movie",
+          viewedAt: baseTime + 60,
+          accountID: 1,
+        },
+      ],
+    });
+
+    const { plugin, getStore } = createPlugin({
+      lastHistoryViewedAt: baseTime,
+      lastHistoryKeys: "[]",
+    });
+
+    const data = await plugin.run();
+    const events = data.filter((item) => item.type === "plex-viewing-event");
+
+    assert.equal(events.length, 0);
+    assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 120);
+  });
+
+  test("run leaves persisted history cursor unchanged in dry-run mode", async () => {
+    const baseTime = 1_766_400_000;
+    const originalDryRun = args.values["dry-run"];
+    (args.values as { "dry-run": boolean })["dry-run"] = true;
+
+    try {
+      mockPlex({
+        sections: [],
+        history: [
+          {
+            historyKey: "/status/sessions/history/ep-dry",
+            ratingKey: "ep-1",
+            grandparentRatingKey: "show-1",
+            grandparentTitle: "Dry Run Show",
+            title: "Pilot",
+            type: "episode",
+            parentIndex: 1,
+            index: 1,
+            viewedAt: baseTime + 60,
+            accountID: 1,
+          },
+        ],
+        metadata: {
+          "show-1": { ratingKey: "show-1", title: "Dry Run Show" },
+        },
+      });
+
+      const { plugin, getStore } = createPlugin({
+        lastHistoryViewedAt: baseTime,
+        lastHistoryKeys: "[]",
+      });
+
+      const data = await plugin.run();
+      const events = data.filter((item) => item.type === "plex-viewing-event");
+
+      assert.equal(events.length, 1);
+      assert.equal(getStore()?.lastHistoryViewedAt, baseTime);
+    } finally {
+      (args.values as { "dry-run": boolean })["dry-run"] = originalDryRun;
+    }
   });
 
   test("run still returns library and session metrics if history endpoint fails", async () => {
