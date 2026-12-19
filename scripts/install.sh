@@ -104,11 +104,21 @@ BACKUP_CANDIDATE=""
 BACKUP_DIR=""
 LOCK_DIR=""
 TEMP_LINK=""
+CREATED_UPDATE_SERVICE_FILE=""
+CREATED_UPDATE_TIMER_FILE=""
 INSTALL_SUCCEEDED=false
 SERVICE_WAS_ACTIVE=false
 
 cleanup() {
     trap '' TERM INT
+    if [ "$INSTALL_SUCCEEDED" != true ]; then
+        if [ -n "$CREATED_UPDATE_TIMER_FILE" ]; then
+            rm -f "$CREATED_UPDATE_TIMER_FILE"
+        fi
+        if [ -n "$CREATED_UPDATE_SERVICE_FILE" ]; then
+            rm -f "$CREATED_UPDATE_SERVICE_FILE"
+        fi
+    fi
     if [ -n "$BACKUP_CANDIDATE" ] && [ -d "$BACKUP_CANDIDATE" ]; then
         rmdir "$BACKUP_CANDIDATE" 2>/dev/null || true
     fi
@@ -356,7 +366,12 @@ if [ "$IS_ROOT" = true ]; then
         TIMER_NEWLY_INSTALLED=false
         UNITS_UPDATED=false
 
-        if [ ! -f "$UPDATE_SERVICE_FILE" ] || ! cmp -s "$UPDATE_SERVICE_SRC" "$UPDATE_SERVICE_FILE"; then
+        if [ ! -f "$UPDATE_SERVICE_FILE" ]; then
+            cp "$UPDATE_SERVICE_SRC" "$UPDATE_SERVICE_FILE"
+            CREATED_UPDATE_SERVICE_FILE="$UPDATE_SERVICE_FILE"
+            UNITS_UPDATED=true
+            echo -e "${GREEN}✓ Auto-update service installed${NC}"
+        elif ! cmp -s "$UPDATE_SERVICE_SRC" "$UPDATE_SERVICE_FILE"; then
             cp "$UPDATE_SERVICE_SRC" "$UPDATE_SERVICE_FILE"
             UNITS_UPDATED=true
             echo -e "${GREEN}✓ Auto-update service installed${NC}"
@@ -366,6 +381,7 @@ if [ "$IS_ROOT" = true ]; then
 
         if [ ! -f "$UPDATE_TIMER_FILE" ]; then
             cp "$UPDATE_TIMER_SRC" "$UPDATE_TIMER_FILE"
+            CREATED_UPDATE_TIMER_FILE="$UPDATE_TIMER_FILE"
             TIMER_NEWLY_INSTALLED=true
             UNITS_UPDATED=true
             echo -e "${GREEN}✓ Auto-update timer installed${NC}"
