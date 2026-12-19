@@ -35,12 +35,68 @@ type Sessions = {
   transcode_count: number;
 };
 
+export type PlexExternalIds = {
+  imdb?: string;
+  tvdb?: number;
+  tmdb?: number;
+  guids: string[];
+};
+
+export type PlexShowMetadata = {
+  ratingKey?: string;
+  title: string;
+  year?: number;
+  originallyAvailableAt?: string;
+  externalIds: PlexExternalIds;
+};
+
+export type PlexEpisodeMetadata = {
+  ratingKey?: string;
+  title: string;
+  season?: number;
+  episode?: number;
+  originallyAvailableAt?: string;
+  durationMs?: number;
+  externalIds: PlexExternalIds;
+};
+
+export type PlexViewingEvent = {
+  type: typeof TYPE.ViewingEvent;
+  name: string;
+  plexVersion: string;
+  serverMachineIdentifier: string;
+  eventKind: "history" | "session";
+  eventId: string;
+  occurredAt: string;
+  user: {
+    id: string;
+    name?: string;
+  };
+  player?: {
+    state: "playing" | "paused" | "stopped" | "buffering";
+    machineIdentifier: string;
+    platform: string;
+  };
+  playback: {
+    viewOffsetMs?: number;
+    durationMs?: number;
+    progress?: number;
+    viewCount?: number;
+    viewedAt?: string;
+  };
+  show: PlexShowMetadata;
+  episode: PlexEpisodeMetadata;
+};
+
+export type PlexPluginData = Library | Sessions | PlexViewingEvent;
+
 const TYPE = {
   Movie: "movie-library",
   Show: "show-library",
   Music: "music-library",
   Photo: "photo-library",
   Sessions: "plex-sessions",
+  ViewingEvent: "plex-viewing-event",
 } as const;
 
 /**
@@ -57,13 +113,100 @@ const METADATA_TYPE = {
  */
 const LIBRARY_SECTION_TYPES = ["movie", "show", "artist", "photo"] as const;
 
+/**
+ * On a fresh store (first run), look back 24 hours so recently watched episodes
+ * are captured without replaying years of historical Plex data.
+ */
+const INITIAL_HISTORY_LOOKBACK_SECONDS = 24 * 60 * 60;
+const HISTORY_PAGE_SIZE = 50;
+
 const CONFIG = ["PLEX_HOST", "PLEX_TOKEN"] as const;
 
+export function parsePlexExternalIds(
+  guids?: Array<{ id: string }>,
+  legacyGuid?: string
+): PlexExternalIds {
+  const raw = new Set<string>();
+
+  for (const entry of guids ?? []) {
+    if (entry.id) {
+      raw.add(entry.id);
+    }
+  }
+
+  if (legacyGuid) {
+    raw.add(legacyGuid);
+  }
+
+  const rawList = Array.from(raw);
+  let imdb: string | undefined;
+  let tvdb: number | undefined;
+  let tmdb: number | undefined;
+
+  for (const value of rawList) {
+    if (!imdb) {
+      const match = value.match(/(?:^|\/\/)(tt\d+)/i);
+      if (match?.[1]) {
+        imdb = match[1].toLowerCase();
+      }
+    }
+
+    if (tvdb === undefined) {
+      const match = value.match(/(?:tvdb|thetvdb):\/\/(\d+)/i);
+      if (match?.[1]) {
+        tvdb = Number(match[1]);
+      }
+    }
+
+    if (tmdb === undefined) {
+      const match = value.match(/(?:tmdb|themoviedb):\/\/(\d+)/i);
+      if (match?.[1]) {
+        tmdb = Number(match[1]);
+      }
+    }
+  }
+
+  return {
+    ...(imdb ? { imdb } : {}),
+    ...(tvdb !== undefined && Number.isFinite(tvdb) ? { tvdb } : {}),
+    ...(tmdb !== undefined && Number.isFinite(tmdb) ? { tmdb } : {}),
+    guids: rawList,
+  };
+}
+
+function extractRatingKey(key?: string): string | undefined {
+  if (!key) {
+    return undefined;
+  }
+
+  const match = key.match(/\/library\/metadata\/([^/?]+)/);
+  return match?.[1] ?? key;
+}
+
+function formatEpisodeLabel(
+  showTitle: string,
+  season?: number,
+  episode?: number,
+  episodeTitle?: string
+): string {
+  const code =
+    season !== undefined && episode !== undefined
+      ? `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`
+      : undefined;
+
+  return [showTitle, code, episodeTitle].filter(Boolean).join(" - ");
+}
+
 export class PlexMediaServer extends AbstractPlugin<
-  Library | Sessions,
+  PlexPluginData,
   typeof CONFIG
 > {
   static readonly description = "Plex Media Server library";
+
+  private readonly metadataCache = new Map<
+    string,
+    PlexMetadataItem | null
+  >();
 
   constructor() {
     super(CONFIG);
@@ -74,9 +217,10 @@ export class PlexMediaServer extends AbstractPlugin<
     params?: Record<string, string>
   ): Promise<PlexResponse<T>> {
     const paramsString = new URLSearchParams(params).toString();
+    const query = paramsString ? `?${paramsString}` : "";
 
     const response = await fetch(
-      `https://${this.config.PLEX_HOST}${endpoint}?${paramsString}`,
+      `https://${this.config.PLEX_HOST}${endpoint}${query}`,
       {
         method: "GET",
         headers: {
@@ -102,8 +246,13 @@ export class PlexMediaServer extends AbstractPlugin<
     key: number,
     params: Record<string, number> = {}
   ) {
+    const stringParams: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params)) {
+      stringParams[k] = String(v);
+    }
+
     const { totalSize } = await this.fetch(`/library/sections/${key}/all`, {
-      ...params,
+      ...stringParams,
       "X-Plex-Container-Size": "0",
       "X-Plex-Container-Start": "0",
     });
@@ -159,27 +308,376 @@ export class PlexMediaServer extends AbstractPlugin<
     }
   }
 
-  private async getSessions(plexVersion: string): Promise<Sessions> {
-    const { Metadata: sessions = [] } = await this.fetch("/status/sessions");
+  private async getMetadata(
+    ratingKey?: string
+  ): Promise<PlexMetadataItem | null> {
+    if (!ratingKey) {
+      return null;
+    }
 
-    return {
+    if (this.metadataCache.has(ratingKey)) {
+      return this.metadataCache.get(ratingKey) ?? null;
+    }
+
+    try {
+      const container = await this.fetch(`/library/metadata/${ratingKey}`);
+      const item = container.Metadata?.[0] ?? null;
+      this.metadataCache.set(ratingKey, item);
+      return item;
+    } catch (error) {
+      this.logger.debug(
+        `Could not fetch Plex metadata for ratingKey ${ratingKey}: ${error instanceof Error ? error.message : String(error)}`
+      );
+      this.metadataCache.set(ratingKey, null);
+      return null;
+    }
+  }
+
+  private async getAccountsMap(): Promise<Map<string, string>> {
+    const accounts = new Map<string, string>();
+
+    try {
+      const container = await this.fetch("/accounts");
+      for (const account of container.Account ?? []) {
+        if (account.id !== undefined && account.name) {
+          accounts.set(String(account.id), account.name);
+        }
+      }
+    } catch (error) {
+      this.logger.debug(
+        `Could not fetch Plex accounts: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+
+    return accounts;
+  }
+
+  private async buildShowAndEpisodeMetadata(input: {
+    showRatingKey?: string;
+    showTitle: string;
+    episodeRatingKey?: string;
+    episodeTitle: string;
+    season?: number;
+    episode?: number;
+    originallyAvailableAt?: string;
+    durationMs?: number;
+    episodeGuids?: Array<{ id: string }>;
+    episodeLegacyGuid?: string;
+  }): Promise<{ show: PlexShowMetadata; episode: PlexEpisodeMetadata }> {
+    const [showMeta, episodeMeta] = await Promise.all([
+      this.getMetadata(input.showRatingKey),
+      this.getMetadata(input.episodeRatingKey),
+    ]);
+
+    const resolvedShowRatingKey =
+      showMeta?.ratingKey ??
+      input.showRatingKey ??
+      extractRatingKey(episodeMeta?.grandparentKey) ??
+      episodeMeta?.grandparentRatingKey;
+
+    const resolvedShowMeta =
+      showMeta ??
+      (resolvedShowRatingKey && resolvedShowRatingKey !== input.showRatingKey
+        ? await this.getMetadata(resolvedShowRatingKey)
+        : null);
+
+    const showYear = resolvedShowMeta?.year;
+    const showAired = resolvedShowMeta?.originallyAvailableAt;
+
+    const show: PlexShowMetadata = {
+      ...(resolvedShowRatingKey ? { ratingKey: resolvedShowRatingKey } : {}),
+      title: resolvedShowMeta?.title ?? input.showTitle,
+      ...(showYear !== undefined ? { year: showYear } : {}),
+      ...(showAired ? { originallyAvailableAt: showAired } : {}),
+      externalIds: parsePlexExternalIds(
+        resolvedShowMeta?.Guid,
+        resolvedShowMeta?.guid
+      ),
+    };
+
+    const season = input.season ?? episodeMeta?.parentIndex;
+    const episodeNumber = input.episode ?? episodeMeta?.index;
+    const originallyAvailableAt =
+      input.originallyAvailableAt ?? episodeMeta?.originallyAvailableAt;
+    const durationMs = input.durationMs ?? episodeMeta?.duration;
+    const episodeRatingKey = input.episodeRatingKey ?? episodeMeta?.ratingKey;
+
+    const episode: PlexEpisodeMetadata = {
+      ...(episodeRatingKey ? { ratingKey: episodeRatingKey } : {}),
+      title: input.episodeTitle || episodeMeta?.title || "",
+      ...(season !== undefined ? { season } : {}),
+      ...(episodeNumber !== undefined ? { episode: episodeNumber } : {}),
+      ...(originallyAvailableAt ? { originallyAvailableAt } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      externalIds: parsePlexExternalIds(
+        episodeMeta?.Guid ?? input.episodeGuids,
+        episodeMeta?.guid ?? input.episodeLegacyGuid
+      ),
+    };
+
+    return { show, episode };
+  }
+
+  private async getSessionsAndEvents(
+    plexVersion: string,
+    serverMachineIdentifier: string
+  ): Promise<{ sessions: Sessions; viewingEvents: PlexViewingEvent[] }> {
+    const { Metadata: sessionItems = [] } =
+      await this.fetch("/status/sessions");
+
+    const sessions: Sessions = {
       type: TYPE.Sessions,
       name: "Plex Media Server",
       plexVersion,
-      active_streams: sessions.length,
-      transcode_count: sessions.filter(
+      active_streams: sessionItems.length,
+      transcode_count: sessionItems.filter(
         ({ TranscodeSession }) =>
           TranscodeSession?.videoDecision === "transcode" ||
           TranscodeSession?.audioDecision === "transcode"
       ).length,
     };
+
+    const viewingEvents: PlexViewingEvent[] = [];
+    const nowIso = new Date().toISOString();
+
+    for (const item of sessionItems) {
+      if (item.type !== "episode") {
+        continue;
+      }
+
+      const showTitle = item.grandparentTitle ?? item.title;
+      const showRatingKey =
+        item.grandparentRatingKey ?? extractRatingKey(item.grandparentKey);
+      const episodeRatingKey = item.ratingKey ?? extractRatingKey(item.key);
+
+      const { show, episode } = await this.buildShowAndEpisodeMetadata({
+        ...(showRatingKey ? { showRatingKey } : {}),
+        showTitle,
+        ...(episodeRatingKey ? { episodeRatingKey } : {}),
+        episodeTitle: item.title,
+        ...(item.parentIndex !== undefined ? { season: item.parentIndex } : {}),
+        ...(item.index !== undefined ? { episode: item.index } : {}),
+        ...(item.originallyAvailableAt
+          ? { originallyAvailableAt: item.originallyAvailableAt }
+          : {}),
+        ...(item.duration !== undefined ? { durationMs: item.duration } : {}),
+        ...(item.Guid ? { episodeGuids: item.Guid } : {}),
+        ...(item.guid ? { episodeLegacyGuid: item.guid } : {}),
+      });
+
+      const durationMs = item.duration ?? episode.durationMs;
+      const viewOffsetMs = item.viewOffset;
+      const progress =
+        durationMs && durationMs > 0 && viewOffsetMs !== undefined
+          ? Math.min(1, Math.max(0, viewOffsetMs / durationMs))
+          : undefined;
+
+      const userId = String(item.User.id);
+      const eventKeyParts = [
+        "session",
+        serverMachineIdentifier,
+        userId,
+        episode.ratingKey ?? `${show.title}:${episode.season ?? ""}:${episode.episode ?? ""}`,
+        item.Player.machineIdentifier,
+      ];
+
+      viewingEvents.push({
+        type: TYPE.ViewingEvent,
+        name: formatEpisodeLabel(
+          show.title,
+          episode.season,
+          episode.episode,
+          episode.title
+        ),
+        plexVersion,
+        serverMachineIdentifier,
+        eventKind: "session",
+        eventId: eventKeyParts.join(":"),
+        occurredAt: nowIso,
+        user: {
+          id: userId,
+          ...(item.User.title ? { name: item.User.title } : {}),
+        },
+        player: {
+          state: item.Player.state,
+          machineIdentifier: item.Player.machineIdentifier,
+          platform: item.Player.platform,
+        },
+        playback: {
+          ...(viewOffsetMs !== undefined ? { viewOffsetMs } : {}),
+          ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(progress !== undefined ? { progress } : {}),
+          ...(item.viewCount !== undefined ? { viewCount: item.viewCount } : {}),
+          ...(item.lastViewedAt !== undefined
+            ? { viewedAt: new Date(item.lastViewedAt * 1000).toISOString() }
+            : {}),
+        },
+        show,
+        episode,
+      });
+    }
+
+    return { sessions, viewingEvents };
+  }
+
+  private async getHistoryEvents(
+    plexVersion: string,
+    serverMachineIdentifier: string
+  ): Promise<PlexViewingEvent[]> {
+    const stored = this.store.get();
+    const defaultSince =
+      Math.floor(Date.now() / 1000) - INITIAL_HISTORY_LOOKBACK_SECONDS;
+    const lastViewedAt =
+      typeof stored?.lastHistoryViewedAt === "number"
+        ? stored.lastHistoryViewedAt
+        : defaultSince;
+    let seenAtCursor: string[] = [];
+
+    if (typeof stored?.lastHistoryKeys === "string") {
+      try {
+        const parsed = JSON.parse(stored.lastHistoryKeys);
+        if (Array.isArray(parsed)) {
+          seenAtCursor = parsed.filter(
+            (key): key is string => typeof key === "string"
+          );
+        }
+      } catch {
+        seenAtCursor = [];
+      }
+    }
+
+    const seenSet = new Set(seenAtCursor);
+
+    let historyItems: PlexHistoryItem[];
+    try {
+      const container = await this.fetch("/status/sessions/history/all", {
+        sort: "viewedAt:desc",
+        "X-Plex-Container-Start": "0",
+        "X-Plex-Container-Size": String(HISTORY_PAGE_SIZE),
+        "viewedAt>": String(Math.max(0, lastViewedAt - 1)),
+      });
+      historyItems = container.Metadata ?? [];
+    } catch (error) {
+      this.logger.warn(
+        `Could not fetch Plex playback history: ${error instanceof Error ? error.message : String(error)}`
+      );
+      return [];
+    }
+
+    const episodeHistory = historyItems
+      .filter((item) => item.type === "episode" && item.viewedAt !== undefined)
+      .filter((item) => {
+        const viewedAt = item.viewedAt!;
+        if (viewedAt > lastViewedAt) {
+          return true;
+        }
+        if (viewedAt < lastViewedAt) {
+          return false;
+        }
+        const key = this.getHistoryEntryKey(item);
+        return !seenSet.has(key);
+      })
+      // Emit oldest-first so downstream consumers process watch order naturally
+      .sort((a, b) => (a.viewedAt ?? 0) - (b.viewedAt ?? 0));
+
+    if (episodeHistory.length === 0) {
+      return [];
+    }
+
+    const accounts = await this.getAccountsMap();
+    const events: PlexViewingEvent[] = [];
+
+    let maxViewedAt = lastViewedAt;
+    const keysAtMax = new Set(seenAtCursor);
+
+    for (const item of episodeHistory) {
+      const viewedAt = item.viewedAt!;
+      const entryKey = this.getHistoryEntryKey(item);
+
+      if (viewedAt > maxViewedAt) {
+        maxViewedAt = viewedAt;
+        keysAtMax.clear();
+        keysAtMax.add(entryKey);
+      } else if (viewedAt === maxViewedAt) {
+        keysAtMax.add(entryKey);
+      }
+
+      const showTitle = item.grandparentTitle ?? item.title;
+      const showRatingKey =
+        item.grandparentRatingKey ?? extractRatingKey(item.grandparentKey);
+      const episodeRatingKey = item.ratingKey ?? extractRatingKey(item.key);
+
+      const { show, episode } = await this.buildShowAndEpisodeMetadata({
+        ...(showRatingKey ? { showRatingKey } : {}),
+        showTitle,
+        ...(episodeRatingKey ? { episodeRatingKey } : {}),
+        episodeTitle: item.title,
+        ...(item.parentIndex !== undefined ? { season: item.parentIndex } : {}),
+        ...(item.index !== undefined ? { episode: item.index } : {}),
+        ...(item.originallyAvailableAt
+          ? { originallyAvailableAt: item.originallyAvailableAt }
+          : {}),
+      });
+
+      const userId = String(item.accountID ?? "");
+      const userName = accounts.get(userId);
+      const viewedAtIso = new Date(viewedAt * 1000).toISOString();
+
+      events.push({
+        type: TYPE.ViewingEvent,
+        name: formatEpisodeLabel(
+          show.title,
+          episode.season,
+          episode.episode,
+          episode.title
+        ),
+        plexVersion,
+        serverMachineIdentifier,
+        eventKind: "history",
+        eventId: `history:${serverMachineIdentifier}:${entryKey}`,
+        occurredAt: viewedAtIso,
+        user: {
+          id: userId,
+          ...(userName ? { name: userName } : {}),
+        },
+        playback: {
+          ...(episode.durationMs !== undefined
+            ? { durationMs: episode.durationMs }
+            : {}),
+          viewedAt: viewedAtIso,
+        },
+        show,
+        episode,
+      });
+    }
+
+    this.store.set({
+      lastHistoryViewedAt: maxViewedAt,
+      lastHistoryKeys: JSON.stringify(Array.from(keysAtMax)),
+    });
+
+    return events;
+  }
+
+  private getHistoryEntryKey(item: PlexHistoryItem): string {
+    if (item.historyKey) {
+      return item.historyKey;
+    }
+
+    return [
+      item.accountID ?? "unknown",
+      item.ratingKey ?? item.key ?? item.title,
+      item.viewedAt ?? 0,
+    ].join(":");
   }
 
   async run() {
-    const { version } = await this.fetch("/identity");
+    this.metadataCache.clear();
+
+    const { version, machineIdentifier } = await this.fetch("/identity");
     const librarySections = await this.fetch("/library/sections");
 
-    const results: Array<Library | Sessions> = [];
+    const results: Array<PlexPluginData> = [];
 
     for (const section of librarySections.Directory) {
       const library = await this.getLibrary(section, version);
@@ -189,7 +687,14 @@ export class PlexMediaServer extends AbstractPlugin<
       }
     }
 
-    results.push(await this.getSessions(version));
+    const { sessions, viewingEvents: sessionEvents } =
+      await this.getSessionsAndEvents(version, machineIdentifier ?? "");
+    const historyEvents = await this.getHistoryEvents(
+      version,
+      machineIdentifier ?? ""
+    );
+
+    results.push(sessions, ...historyEvents, ...sessionEvents);
 
     return results;
   }
@@ -198,9 +703,12 @@ export class PlexMediaServer extends AbstractPlugin<
 type PlexEndpoint =
   | "/identity"
   | "/activities"
+  | "/accounts"
   | "/status/sessions"
+  | "/status/sessions/history/all"
   | "/library/sections"
-  | `/library/sections/${number}/all`;
+  | `/library/sections/${number}/all`
+  | `/library/metadata/${string}`;
 
 type PlexIdentityResponse = {
   size: number;
@@ -218,27 +726,102 @@ type PlexActivitiesResponse = {
   }>;
 };
 
+type PlexAccountsResponse = {
+  size: number;
+  Account?: Array<{
+    id: number;
+    name: string;
+  }>;
+};
+
+type PlexGuid = {
+  id: string;
+};
+
+type PlexSessionItem = {
+  key?: string;
+  ratingKey?: string;
+  parentKey?: string;
+  parentRatingKey?: string;
+  grandparentKey?: string;
+  grandparentRatingKey?: string;
+  grandparentTitle?: string;
+  parentTitle?: string;
+  parentIndex?: number;
+  index?: number;
+  year?: number;
+  originallyAvailableAt?: string;
+  duration?: number;
+  viewOffset?: number;
+  viewCount?: number;
+  lastViewedAt?: number;
+  guid?: string;
+  Guid?: Array<PlexGuid>;
+  Player: {
+    state: "playing" | "paused" | "stopped" | "buffering";
+    machineIdentifier: string;
+    platform: string;
+  };
+  User: {
+    id: string;
+    title: string;
+  };
+  // Omitted when the stream is played directly, without transcoding
+  TranscodeSession?: {
+    audioDecision: "copy" | "transcode";
+    videoDecision: "copy" | "transcode";
+  };
+  title: string;
+  type: "movie" | "episode" | "track" | "photo" | "clip";
+};
+
 type PlexSessionResponse = {
   size: number;
   // Omitted when nothing is playing
-  Metadata?: Array<{
-    Player: {
-      state: "playing" | "paused" | "stopped" | "buffering";
-      machineIdentifier: string;
-      platform: string;
-    };
-    User: {
-      id: string;
-      title: string;
-    };
-    // Omitted when the stream is played directly, without transcoding
-    TranscodeSession?: {
-      audioDecision: "copy" | "transcode";
-      videoDecision: "copy" | "transcode";
-    };
-    title: string;
-    type: "movie" | "episode" | "track" | "photo" | "clip";
-  }>;
+  Metadata?: Array<PlexSessionItem>;
+};
+
+type PlexHistoryItem = {
+  historyKey?: string;
+  key?: string;
+  ratingKey?: string;
+  parentKey?: string;
+  grandparentKey?: string;
+  grandparentRatingKey?: string;
+  type: "movie" | "episode" | "track" | "photo" | "clip";
+  title: string;
+  grandparentTitle?: string;
+  parentIndex?: number;
+  index?: number;
+  originallyAvailableAt?: string;
+  viewedAt?: number;
+  accountID?: number;
+};
+
+type PlexHistoryResponse = {
+  size: number;
+  Metadata?: Array<PlexHistoryItem>;
+};
+
+type PlexMetadataItem = {
+  ratingKey?: string;
+  key?: string;
+  grandparentKey?: string;
+  grandparentRatingKey?: string;
+  title?: string;
+  grandparentTitle?: string;
+  parentIndex?: number;
+  index?: number;
+  year?: number;
+  originallyAvailableAt?: string;
+  duration?: number;
+  guid?: string;
+  Guid?: Array<PlexGuid>;
+};
+
+type PlexMetadataResponse = {
+  size: number;
+  Metadata?: Array<PlexMetadataItem>;
 };
 
 type PlexLibrarySectionType = (typeof LIBRARY_SECTION_TYPES)[number];
@@ -262,10 +845,16 @@ type PlexResponse<T extends PlexEndpoint> = T extends "/identity"
   ? PlexIdentityResponse
   : T extends "/activities"
   ? PlexActivitiesResponse
+  : T extends "/accounts"
+  ? PlexAccountsResponse
   : T extends "/status/sessions"
   ? PlexSessionResponse
+  : T extends "/status/sessions/history/all"
+  ? PlexHistoryResponse
   : T extends "/library/sections"
   ? PlexLibrarySectionsResponse
   : T extends `/library/sections/${number}/all`
   ? PlexLibrarySectionAllResponse
+  : T extends `/library/metadata/${string}`
+  ? PlexMetadataResponse
   : unknown;
