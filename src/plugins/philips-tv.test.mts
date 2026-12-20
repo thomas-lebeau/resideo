@@ -12,9 +12,17 @@ type Internals = {
   getPowerState(): Promise<string | undefined>;
   getVolume(): Promise<{ current: number; muted: boolean } | undefined>;
   getAmbilightMode(): Promise<string | undefined>;
+  getCurrentAppPackage(): Promise<string | undefined>;
+  getApplications(): Promise<Map<string, string>>;
 };
 
-function createPlugin(powerState: string | undefined) {
+function createPlugin(
+  powerState: string | undefined,
+  currentAppPackage?: string,
+  applications: Record<string, string> = {
+    "com.google.android.youtube.tv": "YouTube",
+  }
+) {
   const plugin = new PhilipsTV() as unknown as Internals;
   const calls: string[] = [];
 
@@ -27,13 +35,45 @@ function createPlugin(powerState: string | undefined) {
     calls.push("ambilight");
     return "internal";
   };
+  plugin.getCurrentAppPackage = async () => {
+    calls.push("current_app");
+    return currentAppPackage;
+  };
+  plugin.getApplications = async () => new Map(Object.entries(applications));
 
   return { plugin, calls };
 }
 
 describe("PhilipsTV", () => {
-  test("reports volume and ambilight when on", async () => {
-    const { plugin } = createPlugin("On");
+  test("reports volume, ambilight, and resolved current_app when on", async () => {
+    const { plugin } = createPlugin("On", "com.google.android.youtube.tv");
+
+    assert.deepEqual(await plugin.run(), {
+      type: "philips_tv",
+      name: "Philips TV",
+      state: 1,
+      power_state: "On",
+      volume: 12,
+      muted: false,
+      ambilight_mode: "internal",
+      current_app: "YouTube",
+    });
+  });
+
+  test("resolves known system packages to friendly names", async () => {
+    const { plugin } = createPlugin("On", "org.droidtv.playtv");
+
+    assert.equal((await plugin.run()).current_app, "TV");
+  });
+
+  test("falls back to package name when app is not in applications list", async () => {
+    const { plugin } = createPlugin("On", "com.example.unknown");
+
+    assert.equal((await plugin.run()).current_app, "com.example.unknown");
+  });
+
+  test("omits current_app when remote is not paired or unavailable", async () => {
+    const { plugin } = createPlugin("On", undefined);
 
     assert.deepEqual(await plugin.run(), {
       type: "philips_tv",
