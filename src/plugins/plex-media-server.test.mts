@@ -88,14 +88,28 @@ function mockPlex({
       if (!history) {
         container = { size: 0, totalSize: 0 };
       } else {
+        const viewedAfter = url.searchParams.get("viewedAt>");
+        const sort = url.searchParams.get("sort");
+        let filtered = [...(history as Array<{ viewedAt?: number }>)];
+        if (viewedAfter !== null) {
+          const threshold = Number(viewedAfter);
+          filtered = filtered.filter(
+            (item) => item.viewedAt !== undefined && item.viewedAt > threshold
+          );
+        }
+        if (sort === "viewedAt:asc") {
+          filtered.sort((a, b) => (a.viewedAt ?? 0) - (b.viewedAt ?? 0));
+        } else if (sort === "viewedAt:desc") {
+          filtered.sort((a, b) => (b.viewedAt ?? 0) - (a.viewedAt ?? 0));
+        }
         const start = Number(url.searchParams.get("X-Plex-Container-Start") ?? "0");
         const size = Number(
-          url.searchParams.get("X-Plex-Container-Size") ?? String(history.length)
+          url.searchParams.get("X-Plex-Container-Size") ?? String(filtered.length)
         );
-        const page = history.slice(start, start + size);
+        const page = filtered.slice(start, start + size);
         container = {
           size: page.length,
-          totalSize: history.length,
+          totalSize: filtered.length,
           Metadata: page,
         };
       }
@@ -965,11 +979,10 @@ describe("PlexMediaServer", () => {
     assert.equal(new Set(ids).size, 51);
   });
 
-  test("run processes large history backlogs in bounded batches and advances cursor incrementally", async () => {
+  test("run stops paginating after 100 unseen records and advances cursor incrementally", async () => {
     const baseTime = 1_766_600_000;
-    // 120 episodes sorted newest-first as returned by Plex
     const history = Array.from({ length: 120 }, (_, i) => {
-      const episodeNumber = 120 - i;
+      const episodeNumber = i + 1;
       return {
         historyKey: `/status/sessions/history/${episodeNumber}`,
         ratingKey: `ep-${episodeNumber}`,
@@ -984,7 +997,7 @@ describe("PlexMediaServer", () => {
       };
     });
 
-    mockPlex({
+    const fetchMock = mockPlex({
       sections: [],
       history,
       metadata: {
@@ -998,6 +1011,11 @@ describe("PlexMediaServer", () => {
     });
 
     const firstData = await plugin.run();
+    const firstHistoryCalls = fetchMock.mock.calls.filter((call) =>
+      String(call.arguments[0]).includes("/status/sessions/history/all")
+    );
+    assert.equal(firstHistoryCalls.length, 2);
+
     const firstEvents = firstData.filter((item) => item.type === "plex-history");
     assert.equal(firstEvents.length, 100);
     assert.equal(firstEvents[0].mediaType, "episode");
@@ -1016,5 +1034,55 @@ describe("PlexMediaServer", () => {
     assert.equal(secondEvents[19].episode.episode, 120);
     plugin.commit();
     assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 120 * 60);
+  });
+
+  test("markEnqueued prevents duplicate history re-emission while Datadog flush is retrying before commit", async () => {
+    const baseTime = 1_766_700_000;
+    mockPlex({
+      sections: [],
+      history: [
+        {
+          historyKey: "/status/sessions/history/1",
+          ratingKey: "ep-1",
+          grandparentRatingKey: "show-1",
+          grandparentTitle: "Retry Show",
+          title: "Episode 1",
+          type: "episode",
+          parentIndex: 1,
+          index: 1,
+          viewedAt: baseTime + 60,
+          accountID: 1,
+        },
+      ],
+      metadata: {
+        "show-1": { ratingKey: "show-1", title: "Retry Show", year: 2024 },
+      },
+    });
+
+    const { plugin: firstRunPlugin, getStore } = createPlugin({
+      lastHistoryViewedAt: baseTime,
+      lastHistoryKeys: "[]",
+    });
+
+    const firstData = await firstRunPlugin.run();
+    assert.equal(
+      firstData.filter((item) => item.type === "plex-history").length,
+      1
+    );
+    firstRunPlugin.markEnqueued();
+    // Persisted cursor has not advanced yet because Datadog flush hasn't succeeded
+    assert.equal(getStore()?.lastHistoryViewedAt, baseTime);
+
+    // Next tick instantiates a new plugin instance while firstRunPlugin is still uncommitted
+    const { plugin: secondRunPlugin } = createPlugin(getStore());
+    const secondData = await secondRunPlugin.run();
+    assert.equal(
+      secondData.filter((item) => item.type === "plex-history").length,
+      0
+    );
+
+    // Once Datadog flush succeeds, commit persists the cursor and clears in-flight state
+    firstRunPlugin.commit();
+    assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 60);
   });
 });

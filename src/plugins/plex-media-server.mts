@@ -340,6 +340,11 @@ export class PlexMediaServer extends AbstractPlugin<
 > {
   static readonly description = "Plex Media Server library";
 
+  private static inFlightHistoryCursor: {
+    lastHistoryViewedAt: number;
+    lastHistoryKeys: string;
+  } | null = null;
+
   private readonly metadataCache = new Map<
     string,
     PlexMetadataItem | null
@@ -758,7 +763,7 @@ export class PlexMediaServer extends AbstractPlugin<
     plexVersion: string,
     serverMachineIdentifier: string
   ): Promise<PlexHistoryEvent[]> {
-    const stored = this.store.get();
+    const stored = PlexMediaServer.inFlightHistoryCursor ?? this.store.get();
     const storedLastViewedAt =
       typeof stored?.lastHistoryViewedAt === "number"
         ? stored.lastHistoryViewedAt
@@ -782,27 +787,49 @@ export class PlexMediaServer extends AbstractPlugin<
     }
 
     const seenSet = new Set(seenAtCursor);
+    const seenFetchedKeys = new Set<string>();
+    const unseenHistory: PlexHistoryItem[] = [];
 
-    const historyItems: PlexHistoryItem[] = [];
     try {
       for (let start = 0; ; start += HISTORY_PAGE_SIZE) {
         const container = await this.fetch("/status/sessions/history/all", {
-          sort: "viewedAt:desc",
+          sort: "viewedAt:asc",
           "X-Plex-Container-Start": String(start),
           "X-Plex-Container-Size": String(HISTORY_PAGE_SIZE),
           "viewedAt>": String(Math.max(0, lastViewedAt - 1)),
         });
         const page = container.Metadata ?? [];
-        historyItems.push(...page);
+
+        for (const item of page) {
+          if (item.viewedAt === undefined || item.viewedAt < lastViewedAt) {
+            continue;
+          }
+
+          const key = this.getHistoryEntryKey(item);
+          if (seenFetchedKeys.has(key)) {
+            continue;
+          }
+          seenFetchedKeys.add(key);
+
+          if (item.viewedAt === lastViewedAt && seenSet.has(key)) {
+            continue;
+          }
+
+          unseenHistory.push(item);
+          if (unseenHistory.length >= MAX_HISTORY_EVENTS_PER_RUN) {
+            break;
+          }
+        }
 
         const reachedTotal =
           container.totalSize !== undefined &&
           start + page.length >= container.totalSize;
-        const oldestViewedAt = page[page.length - 1]?.viewedAt;
-        const passedCursor =
-          oldestViewedAt !== undefined && oldestViewedAt < lastViewedAt;
 
-        if (page.length < HISTORY_PAGE_SIZE || reachedTotal || passedCursor) {
+        if (
+          unseenHistory.length >= MAX_HISTORY_EVENTS_PER_RUN ||
+          page.length < HISTORY_PAGE_SIZE ||
+          reachedTotal
+        ) {
           break;
         }
       }
@@ -812,33 +839,6 @@ export class PlexMediaServer extends AbstractPlugin<
       );
       return [];
     }
-
-    const dedupedHistory: PlexHistoryItem[] = [];
-    const seenFetchedKeys = new Set<string>();
-
-    for (const item of historyItems) {
-      const key = this.getHistoryEntryKey(item);
-      if (!seenFetchedKeys.has(key)) {
-        seenFetchedKeys.add(key);
-        dedupedHistory.push(item);
-      }
-    }
-
-    const unseenHistory = dedupedHistory
-      .filter((item) => item.viewedAt !== undefined)
-      .filter((item) => {
-        const viewedAt = item.viewedAt!;
-        if (viewedAt > lastViewedAt) {
-          return true;
-        }
-        if (viewedAt < lastViewedAt) {
-          return false;
-        }
-        const key = this.getHistoryEntryKey(item);
-        return !seenSet.has(key);
-      })
-      // Process oldest-first so downstream consumers receive watch order naturally
-      .sort((a, b) => (a.viewedAt ?? 0) - (b.viewedAt ?? 0));
 
     if (unseenHistory.length === 0) {
       if (storedLastViewedAt === undefined && !this.isDryRun) {
@@ -850,13 +850,13 @@ export class PlexMediaServer extends AbstractPlugin<
       return [];
     }
 
-    // Bound per-run catch-up work so downstream queues cannot trim uncommitted watches
-    const historyBatch = unseenHistory.slice(0, MAX_HISTORY_EVENTS_PER_RUN);
+    // Ensure oldest-first ordering so downstream consumers receive watch order naturally
+    unseenHistory.sort((a, b) => (a.viewedAt ?? 0) - (b.viewedAt ?? 0));
 
     let maxViewedAt = lastViewedAt;
     const keysAtMax = new Set(seenAtCursor);
 
-    for (const item of historyBatch) {
+    for (const item of unseenHistory) {
       const viewedAt = item.viewedAt!;
       const entryKey = this.getHistoryEntryKey(item);
 
@@ -869,7 +869,7 @@ export class PlexMediaServer extends AbstractPlugin<
       }
     }
 
-    const viewingHistory = historyBatch.filter(
+    const viewingHistory = unseenHistory.filter(
       (item) => item.type === "episode" || item.type === "movie"
     );
 
@@ -987,6 +987,14 @@ export class PlexMediaServer extends AbstractPlugin<
     ].join(":");
   }
 
+  override markEnqueued(): void {
+    if (!this.pendingHistoryCursor || this.isDryRun) {
+      return;
+    }
+
+    PlexMediaServer.inFlightHistoryCursor = this.pendingHistoryCursor;
+  }
+
   override commit(): void {
     if (!this.pendingHistoryCursor || this.isDryRun) {
       this.pendingHistoryCursor = null;
@@ -994,7 +1002,15 @@ export class PlexMediaServer extends AbstractPlugin<
     }
 
     this.store.set(this.pendingHistoryCursor);
+    if (PlexMediaServer.inFlightHistoryCursor === this.pendingHistoryCursor) {
+      PlexMediaServer.inFlightHistoryCursor = null;
+    }
     this.pendingHistoryCursor = null;
+  }
+
+  override clearStore(): void {
+    PlexMediaServer.inFlightHistoryCursor = null;
+    super.clearStore();
   }
 
   async run() {

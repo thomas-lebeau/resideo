@@ -18,7 +18,7 @@ const ONE_MINUTE = 60_000 as const;
 const FLUSH_TIMEOUT = 5_000 as const;
 
 async function flushIntegrations(): Promise<boolean> {
-  const [datadogOk, aftershowOk] = await Promise.all([
+  const [datadogOk] = await Promise.all([
     datadog.flush(),
     aftershow.flush().catch((error) => {
       logger.error(error);
@@ -26,16 +26,16 @@ async function flushIntegrations(): Promise<boolean> {
     }),
   ]);
 
-  return datadogOk && aftershowOk;
+  return datadogOk;
 }
 
 async function main(): Promise<void> {
   let isShuttingDown = false;
   let count = 0;
+  const pendingCommits: Array<AbstractPlugin> = [];
 
   async function collectAndSendData() {
     count++;
-    const pluginsToCommit: Array<AbstractPlugin> = [];
 
     await forEachPlugin(async (plugin) => {
       const Plugin = plugin.constructor as typeof AbstractPlugin;
@@ -49,12 +49,13 @@ async function main(): Promise<void> {
       if (data) {
         datadog.send(Plugin.slug, data);
         aftershow.send(Plugin.slug, data);
-        pluginsToCommit.push(plugin);
+        plugin.markEnqueued();
+        pendingCommits.push(plugin);
       }
     });
 
     if (await flushIntegrations()) {
-      for (const plugin of pluginsToCommit) {
+      for (const plugin of pendingCommits.splice(0)) {
         plugin.commit();
       }
     }
@@ -70,7 +71,11 @@ async function main(): Promise<void> {
     clearTimeout(timeout);
 
     await forEachPlugin(async (plugin) => plugin.stop());
-    await flushIntegrations();
+    if (await flushIntegrations()) {
+      for (const plugin of pendingCommits.splice(0)) {
+        plugin.commit();
+      }
+    }
 
     logger.info("Shutting down...");
 
