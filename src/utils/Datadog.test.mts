@@ -251,6 +251,44 @@ describe("Datadog.flush", () => {
       messages(3, 2)
     );
   });
+
+  test("serializes overlapping flush calls and awaits in-flight delivery before reporting success", async () => {
+    const datadog = new Datadog();
+    let releaseFirst!: () => void;
+    let firstDone = false;
+
+    mock.restoreAll();
+    mock.method(console, "info", () => {});
+    mock.method(console, "warn", () => {});
+    mock.method(console, "error", () => {});
+    mock.method(globalThis, "fetch", async () => {
+      if (!firstDone) {
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+        firstDone = true;
+      }
+      return new Response(null, { status: 202 });
+    });
+
+    datadog.send("test", ["msg-1"]);
+    const firstFlush = datadog.flush();
+
+    let secondFinished = false;
+    const secondFlush = datadog.flush().then((ok) => {
+      secondFinished = true;
+      return ok;
+    });
+
+    await Promise.resolve();
+    assert.equal(secondFinished, false);
+
+    releaseFirst();
+    const [firstOk, secondOk] = await Promise.all([firstFlush, secondFlush]);
+    assert.equal(firstOk, true);
+    assert.equal(secondOk, true);
+    assert.equal(secondFinished, true);
+  });
 });
 
 describe("Datadog without DD_API_KEY", () => {

@@ -164,18 +164,13 @@ export abstract class AbstractPlugin<
    * Called after `run()` output has been enqueued by downstream integrations
    * (in-memory for Datadog, persisted to disk for Aftershow), before HTTP
    * delivery completes.
+   *
+   * Plugins with persisted cursors may return a lightweight commit callback
+   * that advances the on-disk checkpoint once Datadog acknowledges the batch,
+   * without retaining the plugin instance.
    */
-  markEnqueued(): void {
-    // No-op by default.
-  }
-
-  /**
-   * Called after `run()` output has been delivered by Datadog (and durably
-   * enqueued by Aftershow if enabled). Plugins with persisted cursors can
-   * override this to advance their on-disk checkpoint.
-   */
-  commit(): void {
-    // No-op by default.
+  markEnqueued(): (() => void) | undefined {
+    return undefined;
   }
 
   /**

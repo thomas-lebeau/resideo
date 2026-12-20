@@ -209,7 +209,29 @@ export class Datadog {
     return `${this.searchUrl}?${params.toString()}`;
   }
 
+  private inFlightFlush: Promise<boolean> | null = null;
+
   async flush(): Promise<boolean> {
+    while (this.inFlightFlush) {
+      const succeeded = await this.inFlightFlush;
+      if (!succeeded) {
+        return false;
+      }
+      if (this.batch.length === 0) {
+        return true;
+      }
+    }
+
+    const run = this.flushOnce().finally(() => {
+      if (this.inFlightFlush === run) {
+        this.inFlightFlush = null;
+      }
+    });
+    this.inFlightFlush = run;
+    return await run;
+  }
+
+  private async flushOnce(): Promise<boolean> {
     if (this.dropped > 0) {
       logger.warn(
         `Queue full, dropped ${this.dropped} oldest logs since last flush`

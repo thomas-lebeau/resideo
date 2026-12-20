@@ -987,25 +987,23 @@ export class PlexMediaServer extends AbstractPlugin<
     ].join(":");
   }
 
-  override markEnqueued(): void {
-    if (!this.pendingHistoryCursor || this.isDryRun) {
-      return;
-    }
-
-    PlexMediaServer.inFlightHistoryCursor = this.pendingHistoryCursor;
-  }
-
-  override commit(): void {
-    if (!this.pendingHistoryCursor || this.isDryRun) {
-      this.pendingHistoryCursor = null;
-      return;
-    }
-
-    this.store.set(this.pendingHistoryCursor);
-    if (PlexMediaServer.inFlightHistoryCursor === this.pendingHistoryCursor) {
-      PlexMediaServer.inFlightHistoryCursor = null;
-    }
+  override markEnqueued(): (() => void) | undefined {
+    const cursor = this.pendingHistoryCursor;
     this.pendingHistoryCursor = null;
+
+    if (!cursor || this.isDryRun) {
+      return undefined;
+    }
+
+    PlexMediaServer.inFlightHistoryCursor = cursor;
+    const store = this.store;
+
+    return () => {
+      store.set(cursor);
+      if (PlexMediaServer.inFlightHistoryCursor === cursor) {
+        PlexMediaServer.inFlightHistoryCursor = null;
+      }
+    };
   }
 
   override clearStore(): void {
@@ -1017,31 +1015,35 @@ export class PlexMediaServer extends AbstractPlugin<
     this.metadataCache.clear();
     this.pendingHistoryCursor = null;
 
-    const { version, machineIdentifier } = await this.fetch("/identity");
-    const librarySections = await this.fetch("/library/sections");
+    try {
+      const { version, machineIdentifier } = await this.fetch("/identity");
+      const librarySections = await this.fetch("/library/sections");
 
-    const results: Array<PlexPluginData> = [];
+      const results: Array<PlexPluginData> = [];
 
-    for (const section of librarySections.Directory) {
-      const library = await this.getLibrary(section, version);
+      for (const section of librarySections.Directory) {
+        const library = await this.getLibrary(section, version);
 
-      if (library) {
-        results.push(library);
+        if (library) {
+          results.push(library);
+        }
       }
+
+      const sessionEvents = await this.getSessionEvents(
+        version,
+        machineIdentifier ?? ""
+      );
+      const historyEvents = await this.getHistoryEvents(
+        version,
+        machineIdentifier ?? ""
+      );
+
+      results.push(...historyEvents, ...sessionEvents);
+
+      return results;
+    } finally {
+      this.metadataCache.clear();
     }
-
-    const sessionEvents = await this.getSessionEvents(
-      version,
-      machineIdentifier ?? ""
-    );
-    const historyEvents = await this.getHistoryEvents(
-      version,
-      machineIdentifier ?? ""
-    );
-
-    results.push(...historyEvents, ...sessionEvents);
-
-    return results;
   }
 }
 

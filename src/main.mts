@@ -17,22 +17,33 @@ import type { AbstractPlugin } from "./shared/AbstractPlugin.mts";
 const ONE_MINUTE = 60_000 as const;
 const FLUSH_TIMEOUT = 5_000 as const;
 
-async function flushIntegrations(): Promise<boolean> {
-  const [datadogOk] = await Promise.all([
-    datadog.flush(),
-    aftershow.flush().catch((error) => {
-      logger.error(error);
-      return false;
-    }),
-  ]);
-
-  return datadogOk;
-}
-
 async function main(): Promise<void> {
   let isShuttingDown = false;
   let count = 0;
-  const pendingCommits: Array<AbstractPlugin> = [];
+  const pendingCommits = new Map<typeof AbstractPlugin, () => void>();
+
+  async function flushAndCommit(): Promise<void> {
+    const commitsSnapshot = new Map(pendingCommits);
+    const datadogFlush = datadog.flush().then((ok) => {
+      if (ok) {
+        commitsSnapshot.forEach((commit, Plugin) => {
+          commit();
+          if (pendingCommits.get(Plugin) === commit) {
+            pendingCommits.delete(Plugin);
+          }
+        });
+      }
+      return ok;
+    });
+
+    await Promise.all([
+      datadogFlush,
+      aftershow.flush().catch((error) => {
+        logger.error(error);
+        return false;
+      }),
+    ]);
+  }
 
   async function collectAndSendData() {
     count++;
@@ -49,16 +60,14 @@ async function main(): Promise<void> {
       if (data) {
         datadog.send(Plugin.slug, data);
         aftershow.send(Plugin.slug, data);
-        plugin.markEnqueued();
-        pendingCommits.push(plugin);
+        const commit = plugin.markEnqueued();
+        if (commit) {
+          pendingCommits.set(Plugin, commit);
+        }
       }
     });
 
-    if (await flushIntegrations()) {
-      for (const plugin of pendingCommits.splice(0)) {
-        plugin.commit();
-      }
-    }
+    await flushAndCommit();
   }
 
   async function shutdown() {
@@ -71,11 +80,7 @@ async function main(): Promise<void> {
     clearTimeout(timeout);
 
     await forEachPlugin(async (plugin) => plugin.stop());
-    if (await flushIntegrations()) {
-      for (const plugin of pendingCommits.splice(0)) {
-        plugin.commit();
-      }
-    }
+    await flushAndCommit();
 
     logger.info("Shutting down...");
 
@@ -136,7 +141,10 @@ main().catch(async (error) => {
   try {
     // Best effort: don't let a stalled request delay the exit
     await Promise.race([
-      flushIntegrations(),
+      Promise.all([
+        datadog.flush(),
+        aftershow.flush().catch((flushError) => logger.error(flushError)),
+      ]),
       new Promise((resolve) => setTimeout(resolve, FLUSH_TIMEOUT)),
     ]);
   } finally {
