@@ -340,11 +340,6 @@ export class PlexMediaServer extends AbstractPlugin<
 > {
   static readonly description = "Plex Media Server library";
 
-  private static inFlightHistoryCursor: {
-    lastHistoryViewedAt: number;
-    lastHistoryKeys: string;
-  } | null = null;
-
   private readonly metadataCache = new Map<
     string,
     PlexMetadataItem | null
@@ -763,11 +758,6 @@ export class PlexMediaServer extends AbstractPlugin<
     plexVersion: string,
     serverMachineIdentifier: string
   ): Promise<PlexHistoryEvent[]> {
-    // Wait for the previous history batch to be committed or released before emitting another
-    if (PlexMediaServer.inFlightHistoryCursor) {
-      return [];
-    }
-
     const stored = this.store.get();
     const storedLastViewedAt =
       typeof stored?.lastHistoryViewedAt === "number"
@@ -992,43 +982,21 @@ export class PlexMediaServer extends AbstractPlugin<
     ].join(":");
   }
 
-  override markEnqueued() {
+  override commit(): void {
     const cursor = this.pendingHistoryCursor;
     this.pendingHistoryCursor = null;
 
     if (!cursor || this.isDryRun) {
-      return undefined;
+      return;
     }
 
-    PlexMediaServer.inFlightHistoryCursor = cursor;
-    const store = this.store;
-    const pluginLogger = this.logger;
-
-    return {
-      commit: () => {
-        try {
-          store.set(cursor);
-        } catch (error) {
-          pluginLogger.warn(
-            `Could not persist Plex history cursor: ${error instanceof Error ? error.message : String(error)}`
-          );
-        } finally {
-          if (PlexMediaServer.inFlightHistoryCursor === cursor) {
-            PlexMediaServer.inFlightHistoryCursor = null;
-          }
-        }
-      },
-      release: () => {
-        if (PlexMediaServer.inFlightHistoryCursor === cursor) {
-          PlexMediaServer.inFlightHistoryCursor = null;
-        }
-      },
-    };
-  }
-
-  override clearStore(): void {
-    PlexMediaServer.inFlightHistoryCursor = null;
-    super.clearStore();
+    try {
+      this.store.set(cursor);
+    } catch (error) {
+      this.logger.warn(
+        `Could not persist Plex history cursor: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
   }
 
   async run() {

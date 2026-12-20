@@ -38,22 +38,6 @@ type Log = {
 
 type RawLog = unknown;
 
-type LogCheckpoint = {
-  commit: () => void;
-  release: () => void;
-};
-
-type CheckpointTracker = {
-  remaining: number;
-  failed: boolean;
-  checkpoint: LogCheckpoint;
-};
-
-type QueuedLog = {
-  log: Log;
-  checkpoint?: CheckpointTracker;
-};
-
 type DatadogOptions = {
   /** Max number of logs kept in memory while Datadog is unreachable */
   maxQueueSize?: number;
@@ -99,7 +83,7 @@ export class Datadog {
   private readonly intakeUrl = `https://http-intake.logs.${this.site}/api/v2/logs`;
   private readonly searchUrl = `https://app.${this.site}/logs/livetail`;
   private readonly apiKey = process.env.DD_API_KEY;
-  private readonly batch: Array<QueuedLog> = [];
+  private readonly batch: Array<Log> = [];
   private readonly maxQueueSize: number;
   private readonly maxBatchEntries: number;
   private readonly maxBatchBytes: number;
@@ -132,29 +116,6 @@ export class Datadog {
     return this.batch.length;
   }
 
-  private settleCheckpoint(
-    tracker: CheckpointTracker | undefined,
-    acknowledged: boolean
-  ) {
-    if (!tracker) {
-      return;
-    }
-
-    if (!acknowledged) {
-      tracker.failed = true;
-    }
-
-    tracker.remaining--;
-
-    if (tracker.remaining === 0) {
-      if (tracker.failed) {
-        tracker.checkpoint.release();
-      } else {
-        tracker.checkpoint.commit();
-      }
-    }
-  }
-
   /**
    * Drop the oldest logs when the queue is over capacity
    */
@@ -162,18 +123,15 @@ export class Datadog {
     const overflow = this.batch.length - this.maxQueueSize;
 
     if (overflow > 0) {
-      const evicted = this.batch.splice(0, overflow);
+      this.batch.splice(0, overflow);
       this.dropped += overflow;
-      for (const entry of evicted) {
-        this.settleCheckpoint(entry.checkpoint, false);
-      }
     }
   }
 
   /**
    * Put logs back at the front of the queue so they are retried first
    */
-  private requeue(logs: Array<QueuedLog>) {
+  private requeue(logs: Array<Log>) {
     this.batch.unshift(...logs);
     this.trim();
   }
@@ -181,14 +139,14 @@ export class Datadog {
   /**
    * Split logs into request bodies that fit the intake limits
    */
-  private chunk(logs: Array<QueuedLog>) {
-    const chunks: Array<{ logs: Array<QueuedLog>; body: string }> = [];
-    let entries: Array<QueuedLog> = [];
+  private chunk(logs: Array<Log>) {
+    const chunks: Array<{ logs: Array<Log>; body: string }> = [];
+    let entries: Array<Log> = [];
     let parts: Array<string> = [];
     let bytes = 2; // []
 
-    for (const entry of logs) {
-      const part = JSON.stringify(entry.log);
+    for (const log of logs) {
+      const part = JSON.stringify(log);
       const partBytes = Buffer.byteLength(part) + 1; // ,
 
       if (
@@ -202,7 +160,7 @@ export class Datadog {
         bytes = 2;
       }
 
-      entries.push(entry);
+      entries.push(log);
       parts.push(part);
       bytes += partBytes;
     }
@@ -214,15 +172,15 @@ export class Datadog {
     return chunks;
   }
 
-  private buildLog(plugin: string, log: RawLog): Log | undefined {
+  private batchLog(plugin: string, log: RawLog) {
     const slug = plugin.replaceAll(/ /g, "-").toLowerCase();
     const formatted = formatLogPayload(log);
 
     if (!formatted) {
-      return undefined;
+      return;
     }
 
-    return {
+    this.batch.push({
       ...formatted,
       ...this.commonProperties,
       ddtags: this.ddtags.concat(`plugin:${slug}`).join(","),
@@ -230,41 +188,16 @@ export class Datadog {
       logger: {
         name: slug,
       },
-    };
+    });
+    this.trim();
   }
 
-  send(
-    plugin: string,
-    data: RawLog | Array<RawLog>,
-    checkpoint?: LogCheckpoint
-  ) {
-    const rawItems = Array.isArray(data) ? data : [data];
-    const formattedLogs: Array<Log> = [];
-
-    for (const item of rawItems) {
-      const built = this.buildLog(plugin, item);
-      if (built) {
-        formattedLogs.push(built);
-      }
+  send(plugin: string, data: RawLog | Array<RawLog>) {
+    if (Array.isArray(data)) {
+      data.forEach((log) => this.batchLog(plugin, log));
+    } else {
+      this.batchLog(plugin, data);
     }
-
-    if (formattedLogs.length === 0) {
-      checkpoint?.commit();
-      return;
-    }
-
-    const tracker: CheckpointTracker | undefined = checkpoint
-      ? { remaining: formattedLogs.length, failed: false, checkpoint }
-      : undefined;
-
-    for (const log of formattedLogs) {
-      this.batch.push({
-        log,
-        ...(tracker ? { checkpoint: tracker } : {}),
-      });
-    }
-
-    this.trim();
   }
 
   private getSearchUrl(requestId: string) {
@@ -276,29 +209,7 @@ export class Datadog {
     return `${this.searchUrl}?${params.toString()}`;
   }
 
-  private inFlightFlush: Promise<boolean> | null = null;
-
-  async flush(): Promise<void> {
-    while (this.inFlightFlush) {
-      const drained = await this.inFlightFlush;
-      if (!drained) {
-        return;
-      }
-      if (!this.inFlightFlush && this.batch.length === 0) {
-        return;
-      }
-    }
-
-    const run = this.flushOnce().finally(() => {
-      if (this.inFlightFlush === run) {
-        this.inFlightFlush = null;
-      }
-    });
-    this.inFlightFlush = run;
-    await run;
-  }
-
-  private async flushOnce(): Promise<boolean> {
+  async flush() {
     if (this.dropped > 0) {
       logger.warn(
         `Queue full, dropped ${this.dropped} oldest logs since last flush`
@@ -308,20 +219,17 @@ export class Datadog {
 
     if (this.batch.length === 0) {
       logger.info("No logs to send to Datadog");
-      return true;
+      return;
     }
 
     const pending = this.batch.splice(0);
 
     if (args.values["dry-run"]) {
-      logger.debug("Batch", { batch: pending.map((entry) => entry.log) });
+      logger.debug("Batch", { batch: pending });
       logger.info(
         `Dry run mode, skipping sending ${pending.length} logs to Datadog`
       );
-      for (const entry of pending) {
-        this.settleCheckpoint(entry.checkpoint, false);
-      }
-      return true;
+      return;
     }
 
     if (!this.apiKey) {
@@ -329,7 +237,7 @@ export class Datadog {
       logger.warn(
         `DD_API_KEY is not set, keeping ${pending.length} logs in queue`
       );
-      return false;
+      return;
     }
 
     let sent = 0;
@@ -354,15 +262,12 @@ export class Datadog {
         logger.error(
           new Error("Failed to send data to Datadog", { cause: error })
         );
-        return false;
+        return;
       }
 
       if (response.ok) {
         logger.info(`✅ Sent ${logs.length} logs to Datadog`);
         logger.info(`🔗 ${this.getSearchUrl(requestId)}`);
-        for (const entry of logs) {
-          this.settleCheckpoint(entry.checkpoint, true);
-        }
       } else if (isRetryable(response.status)) {
         this.requeue(pending.slice(sent));
         logger.error(
@@ -370,12 +275,9 @@ export class Datadog {
             cause: new Error(`HTTP error! status: ${response.status}`),
           })
         );
-        return false;
+        return;
       } else {
         // Retrying would fail the same way, and block the queue forever
-        for (const entry of logs) {
-          this.settleCheckpoint(entry.checkpoint, false);
-        }
         logger.error(
           new Error(`Dropped ${logs.length} logs rejected by Datadog`, {
             cause: new Error(`HTTP error! status: ${response.status}`),
@@ -385,8 +287,6 @@ export class Datadog {
 
       sent += logs.length;
     }
-
-    return true;
   }
 }
 

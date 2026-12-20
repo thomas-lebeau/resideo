@@ -169,7 +169,7 @@ export class Aftershow {
   }
 
   private enqueue(event: PlexHistoryEvent, persist = true) {
-    // Replace an older queued snapshot for the same eventId (e.g. active session progress)
+    // Deduplicate queued events by eventId, keeping the latest payload
     const existingIndex = this.queue.findIndex(
       (queued) => queued.eventId === event.eventId
     );

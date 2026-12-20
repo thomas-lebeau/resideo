@@ -3,7 +3,7 @@
 import "source-map-support/register.js";
 
 import datadog from "./utils/Datadog.mts";
-import aftershow, { isPlexHistoryEvent } from "./utils/Aftershow.mts";
+import aftershow from "./utils/Aftershow.mts";
 import logger from "./utils/Loggers.mts";
 
 import { args } from "./utils/args.mts";
@@ -41,27 +41,15 @@ async function main(): Promise<void> {
       const data = await plugin.run();
 
       if (data) {
-        let aftershowEnqueued = true;
+        datadog.send(Plugin.slug, data);
+
         try {
           aftershow.send(Plugin.slug, data);
+          plugin.commit();
         } catch (error) {
-          aftershowEnqueued = false;
           logger.error(
             error instanceof Error ? error : new Error(String(error))
           );
-        }
-
-        if (aftershowEnqueued) {
-          const checkpoint = plugin.markEnqueued();
-          datadog.send(Plugin.slug, data, checkpoint);
-        } else {
-          // Withhold history entries so Datadog doesn't double-count watches on replay
-          const nonHistoryData = Array.isArray(data)
-            ? data.filter((item) => !isPlexHistoryEvent(item))
-            : isPlexHistoryEvent(data)
-              ? []
-              : data;
-          datadog.send(Plugin.slug, nonHistoryData);
         }
       }
     });
