@@ -235,6 +235,10 @@ export class Aftershow {
   }
 
   private async flushOnce(): Promise<boolean> {
+    if (this.pending.length > 0) {
+      this.requeue(this.pending.splice(0));
+    }
+
     if (this.dropped > 0) {
       logger.warn(
         `Queue full, dropped ${this.dropped} oldest Plex viewing events since last flush`

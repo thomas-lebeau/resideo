@@ -433,4 +433,62 @@ describe("Aftershow", () => {
     assert.equal(requests[0].body.events.length, 2);
     assert.equal(requests[1].body.events.length, 1);
   });
+
+  test("restores leftover pending events on next flush if persisting queue throws mid-flush", async () => {
+    let value: AftershowStoreData | undefined;
+    let failNextSet = false;
+    const store: AftershowStoreLike = {
+      get: () => value,
+      set: (next) => {
+        if (failNextSet) {
+          failNextSet = false;
+          throw new Error("disk full");
+        }
+        value = next;
+      },
+      clear: () => {
+        value = undefined;
+      },
+    };
+
+    const integration = new Aftershow({
+      url: "https://example.supabase.co/functions/v1/plex-events",
+      apiKey: "secret-token",
+      maxBatchEntries: 1,
+      store,
+    });
+
+    integration.send("plex-media-server", [
+      makeHistoryEvent({ eventId: "history:1" }),
+      makeHistoryEvent({ eventId: "history:2", playback: { durationMs: 1_000 } }),
+      makeHistoryEvent({ eventId: "history:3" }),
+    ]);
+
+    // Fail persistQueue() right after the first batch (history:1) succeeds
+    failNextSet = true;
+    await assert.rejects(() => integration.flush(), /disk full/);
+    assert.equal(requests.length, 1);
+
+    // Enqueue a newer snapshot of history:2 before the retry flush
+    integration.send(
+      "plex-media-server",
+      makeHistoryEvent({ eventId: "history:2", playback: { durationMs: 2_000 } })
+    );
+
+    await integration.flush();
+
+    assert.equal(integration.size, 0);
+    assert.equal(store.get(), undefined);
+    const delivered = requests.slice(1).flatMap((r) => r.body.events);
+    assert.deepEqual(
+      delivered.map((e) => ({
+        eventId: e.eventId,
+        durationMs: e.playback.durationMs,
+      })),
+      [
+        { eventId: "history:3", durationMs: undefined },
+        { eventId: "history:2", durationMs: 2_000 },
+      ]
+    );
+  });
 });
