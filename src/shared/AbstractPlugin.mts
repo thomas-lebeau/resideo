@@ -161,6 +161,15 @@ export abstract class AbstractPlugin<
   }
 
   /**
+   * Called after `run()` output has been durably enqueued by downstream
+   * integrations. Plugins with persisted cursors can override this to advance
+   * their checkpoint only after enqueue succeeds.
+   */
+  commit(): void {
+    // No-op by default.
+  }
+
+  /**
    * Clear the plugin store.
    * It is used to clear the authentication tokens, etc. that are needed for the plugin to work.
    */

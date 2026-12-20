@@ -17,6 +17,13 @@ import type { AbstractPlugin } from "./shared/AbstractPlugin.mts";
 const ONE_MINUTE = 60_000 as const;
 const FLUSH_TIMEOUT = 5_000 as const;
 
+async function flushIntegrations(): Promise<void> {
+  await Promise.all([
+    datadog.flush(),
+    aftershow.flush().catch((error) => logger.error(error)),
+  ]);
+}
+
 async function main(): Promise<void> {
   let isShuttingDown = false;
   let count = 0;
@@ -36,10 +43,11 @@ async function main(): Promise<void> {
       if (data) {
         datadog.send(Plugin.slug, data);
         aftershow.send(Plugin.slug, data);
+        plugin.commit();
       }
     });
 
-    await Promise.all([datadog.flush(), aftershow.flush()]);
+    await flushIntegrations();
   }
 
   async function shutdown() {
@@ -52,7 +60,7 @@ async function main(): Promise<void> {
     clearTimeout(timeout);
 
     await forEachPlugin(async (plugin) => plugin.stop());
-    await Promise.all([datadog.flush(), aftershow.flush()]);
+    await flushIntegrations();
 
     logger.info("Shutting down...");
 
@@ -113,7 +121,7 @@ main().catch(async (error) => {
   try {
     // Best effort: don't let a stalled request delay the exit
     await Promise.race([
-      Promise.all([datadog.flush(), aftershow.flush()]),
+      flushIntegrations(),
       new Promise((resolve) => setTimeout(resolve, FLUSH_TIMEOUT)),
     ]);
   } finally {

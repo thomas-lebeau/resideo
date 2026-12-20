@@ -343,6 +343,10 @@ export class PlexMediaServer extends AbstractPlugin<
     string,
     PlexMetadataItem | null
   >();
+  private pendingHistoryCursor: {
+    lastHistoryViewedAt: number;
+    lastHistoryKeys: string;
+  } | null = null;
 
   constructor() {
     super(CONFIG);
@@ -456,7 +460,9 @@ export class PlexMediaServer extends AbstractPlugin<
     }
 
     try {
-      const container = await this.fetch(`/library/metadata/${ratingKey}`);
+      const container = await this.fetch(`/library/metadata/${ratingKey}`, {
+        includeGuids: "1",
+      });
       const item = container.Metadata?.[0] ?? null;
       this.metadataCache.set(ratingKey, item);
       return item;
@@ -835,10 +841,10 @@ export class PlexMediaServer extends AbstractPlugin<
 
     if (unseenHistory.length === 0) {
       if (storedLastViewedAt === undefined && !this.isDryRun) {
-        this.store.set({
+        this.pendingHistoryCursor = {
           lastHistoryViewedAt: nowSeconds,
           lastHistoryKeys: JSON.stringify([]),
-        });
+        };
       }
       return [];
     }
@@ -956,10 +962,10 @@ export class PlexMediaServer extends AbstractPlugin<
     }
 
     if (!this.isDryRun) {
-      this.store.set({
+      this.pendingHistoryCursor = {
         lastHistoryViewedAt: maxViewedAt,
         lastHistoryKeys: JSON.stringify(Array.from(keysAtMax)),
-      });
+      };
     }
 
     return events;
@@ -977,8 +983,19 @@ export class PlexMediaServer extends AbstractPlugin<
     ].join(":");
   }
 
+  override commit(): void {
+    if (!this.pendingHistoryCursor || this.isDryRun) {
+      this.pendingHistoryCursor = null;
+      return;
+    }
+
+    this.store.set(this.pendingHistoryCursor);
+    this.pendingHistoryCursor = null;
+  }
+
   async run() {
     this.metadataCache.clear();
+    this.pendingHistoryCursor = null;
 
     const { version, machineIdentifier } = await this.fetch("/identity");
     const librarySections = await this.fetch("/library/sections");

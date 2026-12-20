@@ -103,11 +103,17 @@ function mockPlex({
       container = { size: accounts.length, Account: accounts };
     } else if (url.pathname.startsWith("/library/metadata/")) {
       const ratingKey = url.pathname.replace("/library/metadata/", "");
-      const item = metadata[ratingKey];
+      const item = metadata[ratingKey] as Record<string, unknown> | undefined;
       if (!item) {
         return new Response(null, { status: 404 });
       }
-      container = { size: 1, Metadata: [item] };
+      const includeGuids = url.searchParams.get("includeGuids") === "1";
+      const responseItem = includeGuids
+        ? item
+        : Object.fromEntries(
+            Object.entries(item).filter(([key]) => key !== "Guid")
+          );
+      container = { size: 1, Metadata: [responseItem] };
     } else {
       const key = url.pathname.match(/^\/library\/sections\/(\d+)\/all$/)?.[1];
       const type = url.searchParams.get("type");
@@ -597,6 +603,10 @@ describe("PlexMediaServer", () => {
     assert.equal(firstEvents[2].name, "Inception (2010)");
     assert.equal(firstEvents[2].movie.externalIds.imdb, "tt1375666");
     assert.equal(firstEvents[2].playback.durationMs, 8_880_000);
+    // Cursor is not persisted until commit() is called after durable enqueue
+    assert.equal(getStore()?.lastHistoryViewedAt, viewedAt1 - 10);
+
+    plugin.commit();
     assert.equal(getStore()?.lastHistoryViewedAt, viewedAt2);
 
     // Second run with the same history should emit no duplicate history events
@@ -640,6 +650,7 @@ describe("PlexMediaServer", () => {
     });
 
     const data = await plugin.run();
+    plugin.commit();
     const events = data.filter((item) => item.type === "plex-history");
 
     assert.equal(events.length, 55);
@@ -681,6 +692,7 @@ describe("PlexMediaServer", () => {
     });
 
     const data = await plugin.run();
+    plugin.commit();
     const events = data.filter((item) => item.type === "plex-history");
 
     assert.equal(events.length, 0);
@@ -720,6 +732,7 @@ describe("PlexMediaServer", () => {
       });
 
       const data = await plugin.run();
+      plugin.commit();
       const events = data.filter((item) => item.type === "plex-history");
 
       assert.equal(events.length, 1);
@@ -829,6 +842,8 @@ describe("PlexMediaServer", () => {
 
     const before = Math.floor(Date.now() / 1000);
     await plugin.run();
+    assert.equal(getStore(), undefined);
+    plugin.commit();
     const after = Math.floor(Date.now() / 1000);
 
     const store = getStore();
@@ -842,6 +857,7 @@ describe("PlexMediaServer", () => {
     try {
       const { plugin: dryPlugin, getStore: getDryStore } = createPlugin();
       await dryPlugin.run();
+      dryPlugin.commit();
       assert.equal(getDryStore(), undefined);
     } finally {
       (args.values as { "dry-run": boolean })["dry-run"] = originalDryRun;
