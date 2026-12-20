@@ -164,6 +164,7 @@ const LIBRARY_SECTION_TYPES = ["movie", "show", "artist", "photo"] as const;
  */
 const INITIAL_HISTORY_LOOKBACK_SECONDS = 24 * 60 * 60;
 const HISTORY_PAGE_SIZE = 50;
+const MAX_HISTORY_EVENTS_PER_RUN = 100;
 
 const CONFIG = ["PLEX_HOST", "PLEX_TOKEN"] as const;
 
@@ -849,10 +850,13 @@ export class PlexMediaServer extends AbstractPlugin<
       return [];
     }
 
+    // Bound per-run catch-up work so downstream queues cannot trim uncommitted watches
+    const historyBatch = unseenHistory.slice(0, MAX_HISTORY_EVENTS_PER_RUN);
+
     let maxViewedAt = lastViewedAt;
     const keysAtMax = new Set(seenAtCursor);
 
-    for (const item of unseenHistory) {
+    for (const item of historyBatch) {
       const viewedAt = item.viewedAt!;
       const entryKey = this.getHistoryEntryKey(item);
 
@@ -865,7 +869,7 @@ export class PlexMediaServer extends AbstractPlugin<
       }
     }
 
-    const viewingHistory = unseenHistory.filter(
+    const viewingHistory = historyBatch.filter(
       (item) => item.type === "episode" || item.type === "movie"
     );
 

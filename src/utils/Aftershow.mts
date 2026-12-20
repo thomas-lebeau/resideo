@@ -212,16 +212,19 @@ export class Aftershow {
     }
   }
 
-  async flush(): Promise<void> {
+  async flush(): Promise<boolean> {
     if (!this.enabled) {
-      return;
+      return true;
     }
 
     // Serialize flushes so overlapping timers or shutdown wait for in-flight requests
     while (this.inFlightFlush) {
       const succeeded = await this.inFlightFlush;
-      if (!succeeded || this.queue.length === 0) {
-        return;
+      if (!succeeded) {
+        return false;
+      }
+      if (this.queue.length === 0) {
+        return true;
       }
     }
 
@@ -231,7 +234,7 @@ export class Aftershow {
       }
     });
     this.inFlightFlush = run;
-    await run;
+    return await run;
   }
 
   private async flushOnce(): Promise<boolean> {

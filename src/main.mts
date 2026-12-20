@@ -17,11 +17,16 @@ import type { AbstractPlugin } from "./shared/AbstractPlugin.mts";
 const ONE_MINUTE = 60_000 as const;
 const FLUSH_TIMEOUT = 5_000 as const;
 
-async function flushIntegrations(): Promise<void> {
-  await Promise.all([
+async function flushIntegrations(): Promise<boolean> {
+  const [datadogOk, aftershowOk] = await Promise.all([
     datadog.flush(),
-    aftershow.flush().catch((error) => logger.error(error)),
+    aftershow.flush().catch((error) => {
+      logger.error(error);
+      return false;
+    }),
   ]);
+
+  return datadogOk && aftershowOk;
 }
 
 async function main(): Promise<void> {
@@ -30,6 +35,7 @@ async function main(): Promise<void> {
 
   async function collectAndSendData() {
     count++;
+    const pluginsToCommit: Array<AbstractPlugin> = [];
 
     await forEachPlugin(async (plugin) => {
       const Plugin = plugin.constructor as typeof AbstractPlugin;
@@ -43,11 +49,15 @@ async function main(): Promise<void> {
       if (data) {
         datadog.send(Plugin.slug, data);
         aftershow.send(Plugin.slug, data);
-        plugin.commit();
+        pluginsToCommit.push(plugin);
       }
     });
 
-    await flushIntegrations();
+    if (await flushIntegrations()) {
+      for (const plugin of pluginsToCommit) {
+        plugin.commit();
+      }
+    }
   }
 
   async function shutdown() {

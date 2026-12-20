@@ -209,7 +209,7 @@ export class Datadog {
     return `${this.searchUrl}?${params.toString()}`;
   }
 
-  async flush() {
+  async flush(): Promise<boolean> {
     if (this.dropped > 0) {
       logger.warn(
         `Queue full, dropped ${this.dropped} oldest logs since last flush`
@@ -219,7 +219,7 @@ export class Datadog {
 
     if (this.batch.length === 0) {
       logger.info("No logs to send to Datadog");
-      return;
+      return true;
     }
 
     const pending = this.batch.splice(0);
@@ -229,7 +229,7 @@ export class Datadog {
       logger.info(
         `Dry run mode, skipping sending ${pending.length} logs to Datadog`
       );
-      return;
+      return true;
     }
 
     if (!this.apiKey) {
@@ -237,7 +237,7 @@ export class Datadog {
       logger.warn(
         `DD_API_KEY is not set, keeping ${pending.length} logs in queue`
       );
-      return;
+      return false;
     }
 
     let sent = 0;
@@ -262,7 +262,7 @@ export class Datadog {
         logger.error(
           new Error("Failed to send data to Datadog", { cause: error })
         );
-        return;
+        return false;
       }
 
       if (response.ok) {
@@ -275,7 +275,7 @@ export class Datadog {
             cause: new Error(`HTTP error! status: ${response.status}`),
           })
         );
-        return;
+        return false;
       } else {
         // Retrying would fail the same way, and block the queue forever
         logger.error(
@@ -287,6 +287,8 @@ export class Datadog {
 
       sent += logs.length;
     }
+
+    return true;
   }
 }
 

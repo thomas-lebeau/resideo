@@ -964,4 +964,57 @@ describe("PlexMediaServer", () => {
     const ids = events.map((e) => e.eventId);
     assert.equal(new Set(ids).size, 51);
   });
+
+  test("run processes large history backlogs in bounded batches and advances cursor incrementally", async () => {
+    const baseTime = 1_766_600_000;
+    // 120 episodes sorted newest-first as returned by Plex
+    const history = Array.from({ length: 120 }, (_, i) => {
+      const episodeNumber = 120 - i;
+      return {
+        historyKey: `/status/sessions/history/${episodeNumber}`,
+        ratingKey: `ep-${episodeNumber}`,
+        grandparentRatingKey: "show-1",
+        grandparentTitle: "Backlog Show",
+        title: `Episode ${episodeNumber}`,
+        type: "episode",
+        parentIndex: 1,
+        index: episodeNumber,
+        viewedAt: baseTime + episodeNumber * 60,
+        accountID: 1,
+      };
+    });
+
+    mockPlex({
+      sections: [],
+      history,
+      metadata: {
+        "show-1": { ratingKey: "show-1", title: "Backlog Show", year: 2020 },
+      },
+    });
+
+    const { plugin, getStore } = createPlugin({
+      lastHistoryViewedAt: baseTime,
+      lastHistoryKeys: "[]",
+    });
+
+    const firstData = await plugin.run();
+    const firstEvents = firstData.filter((item) => item.type === "plex-history");
+    assert.equal(firstEvents.length, 100);
+    assert.equal(firstEvents[0].mediaType, "episode");
+    assert.equal(firstEvents[0].episode.episode, 1);
+    assert.equal(firstEvents[99].mediaType, "episode");
+    assert.equal(firstEvents[99].episode.episode, 100);
+    plugin.commit();
+    assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 100 * 60);
+
+    const secondData = await plugin.run();
+    const secondEvents = secondData.filter((item) => item.type === "plex-history");
+    assert.equal(secondEvents.length, 20);
+    assert.equal(secondEvents[0].mediaType, "episode");
+    assert.equal(secondEvents[0].episode.episode, 101);
+    assert.equal(secondEvents[19].mediaType, "episode");
+    assert.equal(secondEvents[19].episode.episode, 120);
+    plugin.commit();
+    assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 120 * 60);
+  });
 });
