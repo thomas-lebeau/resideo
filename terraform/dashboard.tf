@@ -616,15 +616,15 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
                 }
                 group_by {
                   facet = "@user.name"
-                  limit = 1
+                  limit = 20
                 }
                 group_by {
                   facet = "@player.state"
-                  limit = 1
+                  limit = 20
                 }
                 group_by {
                   facet = "@stream.decision"
-                  limit = 1
+                  limit = 20
                 }
               }
             }
