@@ -424,7 +424,7 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
           precision   = 0
 
           request {
-            q          = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{*}.as_count().rollup(sum, 60))"
+            q          = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{*}.as_rate() * 60)"
             aggregator = "last"
           }
         }
@@ -439,7 +439,7 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
           precision   = 0
 
           request {
-            q          = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{state:buffering}.as_count().rollup(sum, 60))"
+            q          = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{state:buffering}.as_rate() * 60)"
             aggregator = "last"
             conditional_formats {
               comparator = ">"
@@ -464,7 +464,7 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
           precision   = 1
 
           request {
-            q          = "default_zero(sum:${datadog_logs_metric.plex_stream_bandwidth.name}{*}.rollup(sum, 60))"
+            q          = "default_zero(avg:${datadog_logs_metric.plex_stream_bandwidth.name}{*} * sum:${datadog_logs_metric.plex_active_streams.name}{*}.as_rate() * 60)"
             aggregator = "last"
           }
         }
@@ -478,7 +478,7 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
           show_legend = true
 
           request {
-            q            = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{*} by {decision}.as_count().rollup(sum, 60))"
+            q            = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{*} by {decision}.as_rate() * 60)"
             display_type = "bars"
             style {
               palette = "dog_classic"
@@ -486,7 +486,7 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
           }
 
           request {
-            q            = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{state:buffering}.as_count().rollup(sum, 60))"
+            q            = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{state:buffering}.as_rate() * 60)"
             display_type = "line"
             style {
               palette    = "warm"
@@ -494,7 +494,7 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
               line_width = "thick"
             }
             metadata {
-              expression = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{state:buffering}.as_count().rollup(sum, 60))"
+              expression = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{state:buffering}.as_rate() * 60)"
               alias_name = "Buffering"
             }
           }
@@ -513,7 +513,7 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
           show_legend = true
 
           request {
-            q            = "default_zero(sum:${datadog_logs_metric.plex_stream_bandwidth.name}{*} by {location}.rollup(sum, 60))"
+            q            = "default_zero(avg:${datadog_logs_metric.plex_stream_bandwidth.name}{*} by {location} * sum:${datadog_logs_metric.plex_active_streams.name}{*} by {location}.as_rate() * 60)"
             display_type = "area"
             style {
               palette    = "cool"
@@ -583,46 +583,50 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
       }
 
       widget {
-        list_stream_definition {
+        query_table_definition {
           title       = "Now Playing"
           title_size  = "16"
           title_align = "left"
+          live_span   = "5m"
 
           request {
-            response_format = "event_list"
+            formula {
+              formula_expression = "query1"
+              alias              = "Bandwidth (kbps)"
+            }
 
             query {
-              data_source  = "logs_stream"
-              query_string = "service:${var.service_name} @type:plex-session"
-            }
+              event_query {
+                data_source = "logs"
+                name        = "query1"
+                indexes     = ["*"]
 
-            columns {
-              field = "timestamp"
-              width = "auto"
-            }
-            columns {
-              field = "@name"
-              width = "full"
-            }
-            columns {
-              field = "@user.name"
-              width = "auto"
-            }
-            columns {
-              field = "@player.platform"
-              width = "auto"
-            }
-            columns {
-              field = "@player.state"
-              width = "auto"
-            }
-            columns {
-              field = "@stream.decision"
-              width = "auto"
-            }
-            columns {
-              field = "@stream.bandwidthKbps"
-              width = "auto"
+                search {
+                  query = "service:${var.service_name} @type:plex-session"
+                }
+
+                compute {
+                  aggregation = "avg"
+                  metric      = "@stream.bandwidthKbps"
+                }
+
+                group_by {
+                  facet = "@name"
+                  limit = 20
+                }
+                group_by {
+                  facet = "@user.name"
+                  limit = 1
+                }
+                group_by {
+                  facet = "@player.state"
+                  limit = 1
+                }
+                group_by {
+                  facet = "@stream.decision"
+                  limit = 1
+                }
+              }
             }
           }
         }
@@ -643,7 +647,7 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
             }
 
             columns {
-              field = "timestamp"
+              field = "@occurredAt"
               width = "auto"
             }
             columns {
