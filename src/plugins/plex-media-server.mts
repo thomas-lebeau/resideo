@@ -169,18 +169,24 @@ const CONFIG = ["PLEX_HOST", "PLEX_TOKEN"] as const;
 
 export function parsePlexExternalIds(
   guids?: Array<{ id: string }>,
-  legacyGuid?: string
+  legacyGuid?: string,
+  { parseLegacyGuid = true }: { parseLegacyGuid?: boolean } = {}
 ): PlexExternalIds {
   const raw = new Set<string>();
+  const parseable = new Set<string>();
 
   for (const entry of guids ?? []) {
     if (entry.id) {
       raw.add(entry.id);
+      parseable.add(entry.id);
     }
   }
 
   if (legacyGuid) {
     raw.add(legacyGuid);
+    if (parseLegacyGuid) {
+      parseable.add(legacyGuid);
+    }
   }
 
   const rawList = Array.from(raw);
@@ -188,7 +194,7 @@ export function parsePlexExternalIds(
   let tvdb: number | undefined;
   let tmdb: number | undefined;
 
-  for (const value of rawList) {
+  for (const value of Array.from(parseable)) {
     if (!imdb) {
       const match = value.match(/(?:^|\/\/)(tt\d+)/i);
       if (match?.[1]) {
@@ -541,7 +547,8 @@ export class PlexMediaServer extends AbstractPlugin<
       ...(durationMs !== undefined ? { durationMs } : {}),
       externalIds: parsePlexExternalIds(
         episodeMeta?.Guid ?? input.episodeGuids,
-        episodeMeta?.guid ?? input.episodeLegacyGuid
+        episodeMeta?.guid ?? input.episodeLegacyGuid,
+        { parseLegacyGuid: false }
       ),
     };
 
@@ -611,6 +618,7 @@ export class PlexMediaServer extends AbstractPlugin<
           : {}),
       };
       const stream = buildStreamMetadata(item);
+      const sessionIdentifier = item.Session?.id ?? item.sessionKey;
 
       if (item.type === "movie") {
         const movieRatingKey = item.ratingKey ?? extractRatingKey(item.key);
@@ -639,6 +647,7 @@ export class PlexMediaServer extends AbstractPlugin<
           userId,
           movie.ratingKey ?? movie.title,
           item.Player.machineIdentifier,
+          ...(sessionIdentifier ? [sessionIdentifier] : []),
         ];
 
         sessionEvents.push({
@@ -702,6 +711,7 @@ export class PlexMediaServer extends AbstractPlugin<
         episode.ratingKey ??
           `${show.title}:${episode.season ?? ""}:${episode.episode ?? ""}`,
         item.Player.machineIdentifier,
+        ...(sessionIdentifier ? [sessionIdentifier] : []),
       ];
 
       sessionEvents.push({
@@ -742,12 +752,13 @@ export class PlexMediaServer extends AbstractPlugin<
     serverMachineIdentifier: string
   ): Promise<PlexHistoryEvent[]> {
     const stored = this.store.get();
-    const defaultSince =
-      Math.floor(Date.now() / 1000) - INITIAL_HISTORY_LOOKBACK_SECONDS;
-    const lastViewedAt =
+    const storedLastViewedAt =
       typeof stored?.lastHistoryViewedAt === "number"
         ? stored.lastHistoryViewedAt
-        : defaultSince;
+        : undefined;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const defaultSince = nowSeconds - INITIAL_HISTORY_LOOKBACK_SECONDS;
+    const lastViewedAt = storedLastViewedAt ?? defaultSince;
     let seenAtCursor: string[] = [];
 
     if (typeof stored?.lastHistoryKeys === "string") {
@@ -795,7 +806,18 @@ export class PlexMediaServer extends AbstractPlugin<
       return [];
     }
 
-    const unseenHistory = historyItems
+    const dedupedHistory: PlexHistoryItem[] = [];
+    const seenFetchedKeys = new Set<string>();
+
+    for (const item of historyItems) {
+      const key = this.getHistoryEntryKey(item);
+      if (!seenFetchedKeys.has(key)) {
+        seenFetchedKeys.add(key);
+        dedupedHistory.push(item);
+      }
+    }
+
+    const unseenHistory = dedupedHistory
       .filter((item) => item.viewedAt !== undefined)
       .filter((item) => {
         const viewedAt = item.viewedAt!;
@@ -812,6 +834,12 @@ export class PlexMediaServer extends AbstractPlugin<
       .sort((a, b) => (a.viewedAt ?? 0) - (b.viewedAt ?? 0));
 
     if (unseenHistory.length === 0) {
+      if (storedLastViewedAt === undefined && !this.isDryRun) {
+        this.store.set({
+          lastHistoryViewedAt: nowSeconds,
+          lastHistoryKeys: JSON.stringify([]),
+        });
+      }
       return [];
     }
 
@@ -1019,6 +1047,7 @@ type PlexGuid = {
 };
 
 type PlexSessionItem = {
+  sessionKey?: string;
   key?: string;
   ratingKey?: string;
   parentKey?: string;

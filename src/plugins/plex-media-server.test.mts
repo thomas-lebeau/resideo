@@ -171,6 +171,23 @@ describe("parsePlexExternalIds", () => {
       }
     );
   });
+
+  test("preserves legacy guid without extracting series-level IDs when parseLegacyGuid is false", () => {
+    assert.deepEqual(
+      parsePlexExternalIds(
+        [{ id: "imdb://tt11280742" }],
+        "com.plexapp.agents.thetvdb://81189/1/1?lang=en",
+        { parseLegacyGuid: false }
+      ),
+      {
+        imdb: "tt11280742",
+        guids: [
+          "imdb://tt11280742",
+          "com.plexapp.agents.thetvdb://81189/1/1?lang=en",
+        ],
+      }
+    );
+  });
 });
 
 describe("PlexMediaServer", () => {
@@ -719,5 +736,216 @@ describe("PlexMediaServer", () => {
     const data = await plugin.run();
 
     assert.deepEqual(data, []);
+  });
+
+  test("run includes Plex session identifier in session eventId and excludes legacy series GUID from episode externalIds", async () => {
+    mockPlex({
+      sections: [],
+      sessions: [
+        {
+          sessionKey: "42",
+          ratingKey: "2001",
+          grandparentRatingKey: "1001",
+          grandparentTitle: "Breaking Bad",
+          title: "Pilot",
+          type: "episode",
+          parentIndex: 1,
+          index: 1,
+          Player: {
+            state: "playing",
+            machineIdentifier: "apple-tv",
+            platform: "tvOS",
+          },
+          Session: {
+            id: "playback-session-1",
+            bandwidth: 12_000,
+            location: "lan",
+          },
+          User: { id: "7", title: "thomas" },
+        },
+        {
+          sessionKey: "43",
+          ratingKey: "9001",
+          title: "Inception",
+          type: "movie",
+          year: 2010,
+          Player: {
+            state: "playing",
+            machineIdentifier: "apple-tv",
+            platform: "tvOS",
+          },
+          User: { id: "7", title: "thomas" },
+        },
+      ],
+      metadata: {
+        "1001": {
+          ratingKey: "1001",
+          title: "Breaking Bad",
+          guid: "com.plexapp.agents.thetvdb://81189?lang=en",
+        },
+        "2001": {
+          ratingKey: "2001",
+          title: "Pilot",
+          parentIndex: 1,
+          index: 1,
+          guid: "com.plexapp.agents.thetvdb://81189/1/1?lang=en",
+          Guid: [{ id: "imdb://tt0959621" }],
+        },
+        "9001": {
+          ratingKey: "9001",
+          title: "Inception",
+          year: 2010,
+        },
+      },
+    });
+    const { plugin } = createPlugin();
+
+    const data = await plugin.run();
+    const events = data.filter((item) => item.type === "plex-session");
+
+    assert.equal(events.length, 2);
+    const episodeEvent = events[0];
+    assert.equal(episodeEvent.mediaType, "episode");
+    assert.equal(
+      episodeEvent.eventId,
+      "session:plex-server-1:7:2001:apple-tv:playback-session-1"
+    );
+    assert.equal(episodeEvent.show.externalIds.tvdb, 81189);
+    assert.equal(episodeEvent.episode.externalIds.tvdb, undefined);
+    assert.equal(episodeEvent.episode.externalIds.imdb, "tt0959621");
+    assert.deepEqual(episodeEvent.episode.externalIds.guids, [
+      "imdb://tt0959621",
+      "com.plexapp.agents.thetvdb://81189/1/1?lang=en",
+    ]);
+
+    const movieEvent = events[1];
+    assert.equal(movieEvent.mediaType, "movie");
+    assert.equal(movieEvent.eventId, "session:plex-server-1:7:9001:apple-tv:43");
+  });
+
+  test("run initializes persisted history cursor on an empty first poll unless in dry-run mode", async () => {
+    mockPlex({ sections: [], history: [] });
+    const { plugin, getStore } = createPlugin();
+
+    const before = Math.floor(Date.now() / 1000);
+    await plugin.run();
+    const after = Math.floor(Date.now() / 1000);
+
+    const store = getStore();
+    assert.ok(store);
+    assert.ok(store.lastHistoryViewedAt >= before && store.lastHistoryViewedAt <= after);
+    assert.equal(store.lastHistoryKeys, "[]");
+
+    // Dry-run mode should not initialize the cursor
+    const originalDryRun = args.values["dry-run"];
+    (args.values as { "dry-run": boolean })["dry-run"] = true;
+    try {
+      const { plugin: dryPlugin, getStore: getDryStore } = createPlugin();
+      await dryPlugin.run();
+      assert.equal(getDryStore(), undefined);
+    } finally {
+      (args.values as { "dry-run": boolean })["dry-run"] = originalDryRun;
+    }
+  });
+
+  test("run deduplicates history records repeated across paginated responses", async () => {
+    const baseTime = 1_766_500_000;
+    const repeatedRecord = {
+      historyKey: "/status/sessions/history/50",
+      ratingKey: "ep-50",
+      grandparentRatingKey: "show-1",
+      grandparentTitle: "Long Show",
+      title: "Episode 50",
+      type: "episode",
+      parentIndex: 1,
+      index: 50,
+      viewedAt: baseTime + 50 * 60,
+      accountID: 1,
+    };
+
+    mock.method(globalThis, "fetch", async (input: string) => {
+      const url = new URL(input);
+      if (url.pathname === "/identity") {
+        return Response.json({
+          MediaContainer: { version: "1.2.3", machineIdentifier: "plex-server-1" },
+        });
+      }
+      if (url.pathname === "/library/sections") {
+        return Response.json({ MediaContainer: { size: 0, Directory: [] } });
+      }
+      if (url.pathname === "/status/sessions") {
+        return Response.json({ MediaContainer: { size: 0 } });
+      }
+      if (url.pathname === "/accounts") {
+        return Response.json({ MediaContainer: { size: 0, Account: [] } });
+      }
+      if (url.pathname === "/library/metadata/show-1") {
+        return Response.json({
+          MediaContainer: {
+            size: 1,
+            Metadata: [{ ratingKey: "show-1", title: "Long Show", year: 2020 }],
+          },
+        });
+      }
+      if (url.pathname === "/status/sessions/history/all") {
+        const start = Number(url.searchParams.get("X-Plex-Container-Start") ?? "0");
+        if (start === 0) {
+          const page1 = Array.from({ length: 49 }, (_, i) => {
+            const n = 99 - i;
+            return {
+              historyKey: `/status/sessions/history/${n}`,
+              ratingKey: `ep-${n}`,
+              grandparentRatingKey: "show-1",
+              grandparentTitle: "Long Show",
+              title: `Episode ${n}`,
+              type: "episode",
+              parentIndex: 1,
+              index: n,
+              viewedAt: baseTime + n * 60,
+              accountID: 1,
+            };
+          });
+          page1.push(repeatedRecord);
+          return Response.json({
+            MediaContainer: { size: 50, totalSize: 52, Metadata: page1 },
+          });
+        }
+        // Page 2 repeats repeatedRecord at its boundary (simulating a new watch inserted mid-pagination)
+        return Response.json({
+          MediaContainer: {
+            size: 2,
+            totalSize: 52,
+            Metadata: [
+              repeatedRecord,
+              {
+                historyKey: "/status/sessions/history/49",
+                ratingKey: "ep-49",
+                grandparentRatingKey: "show-1",
+                grandparentTitle: "Long Show",
+                title: "Episode 49",
+                type: "episode",
+                parentIndex: 1,
+                index: 49,
+                viewedAt: baseTime + 49 * 60,
+                accountID: 1,
+              },
+            ],
+          },
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    const { plugin } = createPlugin({
+      lastHistoryViewedAt: baseTime,
+      lastHistoryKeys: "[]",
+    });
+
+    const data = await plugin.run();
+    const events = data.filter((item) => item.type === "plex-history");
+
+    assert.equal(events.length, 51);
+    const ids = events.map((e) => e.eventId);
+    assert.equal(new Set(ids).size, 51);
   });
 });
