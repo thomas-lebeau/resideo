@@ -740,28 +740,28 @@ resource "datadog_logs_metric" "home_monitor_uptime" {
 # see available units at https://docs.datadoghq.com/metrics/units/
 resource "datadog_metric_metadata" "temperature_readings_metadata" {
   metric      = datadog_logs_metric.temperature_readings.name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "degree celsius"
   description = "Temperature readings from sensors"
 }
 
 resource "datadog_metric_metadata" "humidity_readings_metadata" {
   metric      = datadog_logs_metric.humidity_readings.name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "percent"
   description = "Humidity level readings from sensors"
 }
 
 resource "datadog_metric_metadata" "battery_levels_metadata" {
   metric      = datadog_logs_metric.battery_levels.name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "percent"
   description = "Battery level percentage for devices"
 }
 
 resource "datadog_metric_metadata" "rssi_metadata" {
   metric      = datadog_logs_metric.rssi.name
-  type        = "gauge"
+  type        = "distribution"
   # using milliwatt as unit because datadog doesn't support decibel milliwatt
   unit        = "milliwatt"
   description = "Received Signal Strength Indicator (RSSI) for Bluetooth devices (in dBm)"
@@ -769,45 +769,45 @@ resource "datadog_metric_metadata" "rssi_metadata" {
 
 resource "datadog_metric_metadata" "wan_optical_rx_power_metadata" {
   metric      = datadog_logs_metric.wan_optical_rx_power.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Received optical fibre signal power in dBm"
 }
 
 resource "datadog_metric_metadata" "thermostat_target_temperature_metadata" {
   metric      = datadog_logs_metric.thermostat_target_temperature.name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "degree celsius"
   description = "Target temperature set on thermostat"
 }
 
 resource "datadog_metric_metadata" "thermostat_state_metadata" {
   metric      = datadog_logs_metric.thermostat_state.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Current state of the thermostat (0=off, 1=auto)"
 }
 
 resource "datadog_metric_metadata" "thermostat_operation_mode_metadata" {
   metric      = datadog_logs_metric.thermostat_operation_mode.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Thermostat operation mode (0=off, 1=heat)"
 }
 
 resource "datadog_metric_metadata" "light_state_metadata" {
   metric      = datadog_logs_metric.light_state.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Light state (0=off, 1=on)"
 }
 
 resource "datadog_metric_metadata" "light_brightness_metadata" {
   metric      = datadog_logs_metric.light_brightness.name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "percent"
   description = "Light brightness level"
 }
 
 resource "datadog_metric_metadata" "light_color_temperature_metadata" {
   metric      = datadog_logs_metric.light_color_temperature.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Light color temperature in mirek"
 }
 
@@ -819,7 +819,7 @@ resource "datadog_metric_metadata" "button_events_metadata" {
 
 resource "datadog_metric_metadata" "internet_speed_metadata" {
   metric      = datadog_logs_metric.internet_speed.name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "bit"
   per_unit    = "second"
   description = "Internet connection speed"
@@ -827,19 +827,19 @@ resource "datadog_metric_metadata" "internet_speed_metadata" {
 
 resource "datadog_metric_metadata" "plex_movie_count_metadata" {
   metric      = datadog_logs_metric.plex_movie_count.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Number of movies in Plex library"
 }
 
 resource "datadog_metric_metadata" "plex_show_count_metadata" {
   metric      = datadog_logs_metric.plex_show_count.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Number of TV shows in Plex library"
 }
 
 resource "datadog_metric_metadata" "plex_episode_count_metadata" {
   metric      = datadog_logs_metric.plex_episode_count.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Number of TV shows episodes in Plex library"
 }
 
@@ -851,7 +851,7 @@ resource "datadog_metric_metadata" "plex_active_streams_metadata" {
 
 resource "datadog_metric_metadata" "plex_stream_bandwidth_metadata" {
   metric      = datadog_logs_metric.plex_stream_bandwidth.name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "kilobit"
   per_unit    = "second"
   description = "Plex stream bandwidth in kbps, tagged by location (lan/wan)"
@@ -859,7 +859,7 @@ resource "datadog_metric_metadata" "plex_stream_bandwidth_metadata" {
 
 resource "datadog_metric_metadata" "plex_transcode_speed_metadata" {
   metric      = datadog_logs_metric.plex_transcode_speed.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Plex transcode speed multiplier (< 1.0 indicates buffering risk)"
 }
 
@@ -883,25 +883,25 @@ resource "datadog_metric_metadata" "event_count_metadata" {
 
 resource "datadog_metric_metadata" "transmission_active_torrent_count_metadata" {
   metric      = datadog_logs_metric.transmission["active_torrent_count"].name
-  type        = "gauge"
+  type        = "distribution"
   description = "Number of active torrents currently downloading or uploading"
 }
 
 resource "datadog_metric_metadata" "transmission_paused_torrent_count_metadata" {
   metric      = datadog_logs_metric.transmission["paused_torrent_count"].name
-  type        = "gauge"
+  type        = "distribution"
   description = "Number of paused torrents"
 }
 
 resource "datadog_metric_metadata" "transmission_torrent_count_metadata" {
   metric      = datadog_logs_metric.transmission["torrent_count"].name
-  type        = "gauge"
+  type        = "distribution"
   description = "Total number of torrents in Transmission"
 }
 
 resource "datadog_metric_metadata" "transmission_download_speed_metadata" {
   metric      = datadog_logs_metric.transmission["download_speed"].name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "byte"
   per_unit    = "second"
   description = "Current download speed"
@@ -909,7 +909,7 @@ resource "datadog_metric_metadata" "transmission_download_speed_metadata" {
 
 resource "datadog_metric_metadata" "transmission_upload_speed_metadata" {
   metric      = datadog_logs_metric.transmission["upload_speed"].name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "byte"
   per_unit    = "second"
   description = "Current upload speed"
@@ -917,33 +917,33 @@ resource "datadog_metric_metadata" "transmission_upload_speed_metadata" {
 
 resource "datadog_metric_metadata" "transmission_total_downloaded_metadata" {
   metric      = datadog_logs_metric.transmission["total_downloaded"].name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "byte"
   description = "Cumulative total bytes downloaded across all sessions"
 }
 
 resource "datadog_metric_metadata" "transmission_total_uploaded_metadata" {
   metric      = datadog_logs_metric.transmission["total_uploaded"].name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "byte"
   description = "Cumulative total bytes uploaded across all sessions"
 }
 
 resource "datadog_metric_metadata" "transmission_total_files_added_metadata" {
   metric      = datadog_logs_metric.transmission["total_files_added"].name
-  type        = "gauge"
+  type        = "distribution"
   description = "Total number of torrent files added to Transmission"
 }
 
 resource "datadog_metric_metadata" "transmission_total_session_count_metadata" {
   metric      = datadog_logs_metric.transmission["total_session_count"].name
-  type        = "gauge"
+  type        = "distribution"
   description = "Total number of Transmission sessions started"
 }
 
 resource "datadog_metric_metadata" "transmission_total_seconds_active_metadata" {
   metric      = datadog_logs_metric.transmission["total_seconds_active"].name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "second"
   description = "Cumulative total seconds Transmission has been active"
 }
@@ -951,27 +951,27 @@ resource "datadog_metric_metadata" "transmission_total_seconds_active_metadata" 
 # Huawei Router Metric Metadata
 resource "datadog_metric_metadata" "wan_connection_state_metadata" {
   metric      = datadog_logs_metric.wan_connection["state"].name
-  type        = "gauge"
+  type        = "distribution"
   description = "WAN connection state (0=down, 1=up)"
 }
 
 resource "datadog_metric_metadata" "wan_connection_uptime_metadata" {
   metric      = datadog_logs_metric.wan_connection["uptime"].name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "second"
   description = "WAN connection uptime in seconds"
 }
 
 resource "datadog_metric_metadata" "wan_connection_bytes_received_metadata" {
   metric      = datadog_logs_metric.wan_connection["bytes_received"].name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "byte"
   description = "Total bytes received on WAN connection"
 }
 
 resource "datadog_metric_metadata" "wan_connection_bytes_sent_metadata" {
   metric      = datadog_logs_metric.wan_connection["bytes_sent"].name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "byte"
   description = "Total bytes sent on WAN connection"
 }
@@ -979,39 +979,39 @@ resource "datadog_metric_metadata" "wan_connection_bytes_sent_metadata" {
 # Balay Dishwasher Metric Metadata
 resource "datadog_metric_metadata" "dishwasher_state_metadata" {
   metric      = datadog_logs_metric.dishwasher_state.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Dishwasher state (0=off/inactive, 1=on/running)"
 }
 
 resource "datadog_metric_metadata" "dishwasher_door_state_metadata" {
   metric      = datadog_logs_metric.dishwasher_door_state.name
-  type        = "gauge"
+  type        = "distribution"
   description = "Dishwasher door state (0=closed, 1=open)"
 }
 
 # Philips TV Metric Metadata
 resource "datadog_metric_metadata" "tv_state_metadata" {
   metric      = datadog_logs_metric.tv_state.name
-  type        = "gauge"
+  type        = "distribution"
   description = "TV state (0=off, 1=on)"
 }
 
 resource "datadog_metric_metadata" "tv_volume_metadata" {
   metric      = datadog_logs_metric.tv_volume.name
-  type        = "gauge"
+  type        = "distribution"
   description = "TV volume level"
 }
 
 resource "datadog_metric_metadata" "tv_muted_metadata" {
   metric      = datadog_logs_metric.tv_muted.name
-  type        = "gauge"
+  type        = "distribution"
   description = "TV muted state (false=not muted, true=muted)"
 }
 
 # Home Monitor Metric Metadata
 resource "datadog_metric_metadata" "home_monitor_uptime_metadata" {
   metric      = datadog_logs_metric.home_monitor_uptime.name
-  type        = "gauge"
+  type        = "distribution"
   unit        = "second"
   description = "Home monitoring system uptime in seconds"
 }

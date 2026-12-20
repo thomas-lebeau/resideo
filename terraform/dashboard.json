@@ -1,0 +1,629 @@
+{
+  "title": "Raspberry Pi Home Monitor",
+  "description": "Comprehensive dashboard for home monitoring metrics including environmental sensors, HVAC, lighting, network, and media server",
+  "layout_type": "ordered",
+  "notify_list": [],
+  "tags": [],
+  "template_variables": [
+    { "name": "env", "prefix": "env", "defaults": ["*"] },
+    { "name": "host", "prefix": "host", "defaults": ["*"] }
+  ],
+  "widgets": [
+    {
+      "definition": {
+        "type": "group",
+        "title": "🌡️ Environmental Sensors",
+        "show_title": true,
+        "layout_type": "ordered",
+        "background_color": "blue",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Temperature",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": ["value", "avg", "min", "max"],
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.temperature{*} by {name}",
+                  "display_type": "line",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "dog_classic", "line_type": "solid", "line_width": "normal" }
+                }
+              ],
+              "yaxis": { "label": "Temperature (°C)", "scale": "linear", "include_zero": false, "min": "auto", "max": "auto" }
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Humidity",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "legend_layout": "auto",
+              "legend_columns": ["value", "avg", "min", "max"],
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.humidity{*} by {name}",
+                  "display_type": "line",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "cool", "line_type": "solid", "line_width": "normal" }
+                }
+              ],
+              "yaxis": { "label": "Humidity (%)", "scale": "linear", "include_zero": false, "min": "0", "max": "100" }
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Battery Levels",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 1,
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.battery_level{*} by {name}",
+                  "aggregator": "last",
+                  "conditional_formats": [
+                    { "comparator": "<", "value": 20, "palette": "red_on_white", "hide_value": false },
+                    { "comparator": "<=", "value": 50, "palette": "yellow_on_white", "hide_value": false },
+                    { "comparator": ">", "value": 50, "palette": "green_on_white", "hide_value": false }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "🏠 HVAC System",
+        "show_title": true,
+        "layout_type": "ordered",
+        "background_color": "orange",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Thermostat Target Temperature",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.thermostat.target_temperature{*} by {name}",
+                  "display_type": "line",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "warm", "line_type": "solid", "line_width": "normal" }
+                }
+              ],
+              "yaxis": { "label": "Target Temperature (°C)", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Thermostat State",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 0,
+              "requests": [{ "q": "avg:raspberry_home_monitor.thermostat.state{*}", "aggregator": "last" }]
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Operation Mode",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 0,
+              "requests": [{ "q": "avg:raspberry_home_monitor.thermostat.operation_mode{*}", "aggregator": "last" }]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "💡 Lighting System",
+        "show_title": true,
+        "layout_type": "ordered",
+        "background_color": "yellow",
+        "widgets": [
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Light States",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 0,
+              "requests": [{ "q": "avg:raspberry_home_monitor.light.state{*} by {name}", "aggregator": "last" }]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Light Brightness",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.light.brightness{*} by {name}",
+                  "display_type": "bars",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "dog_classic" }
+                }
+              ],
+              "yaxis": { "label": "Brightness (%)", "include_zero": false, "min": "0", "max": "100" }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "🔘 User Interactions",
+        "show_title": true,
+        "layout_type": "ordered",
+        "background_color": "purple",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Button Events",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "sum:raspberry_home_monitor.button.events{*} by {event_type}.as_rate()",
+                  "display_type": "bars",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "purple" }
+                }
+              ],
+              "yaxis": { "label": "Events per second", "include_zero": false }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "🌐 Network Performance",
+        "show_title": true,
+        "layout_type": "ordered",
+        "background_color": "green",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Internet Speed",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "legend_columns": ["value", "avg", "min", "max"],
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.internet.speed{*}",
+                  "display_type": "line",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "cool", "line_type": "solid", "line_width": "thick" }
+                }
+              ],
+              "yaxis": { "label": "Speed (bytes/sec)", "scale": "linear", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Optical Receive Power",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.wan.optical_rx_power{*} by {pon_status}",
+                  "display_type": "line",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "cool", "line_type": "solid", "line_width": "normal" }
+                }
+              ],
+              "yaxis": { "label": "Optical power (dBm)", "scale": "linear", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Current Internet Speed",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 2,
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.internet.speed{*}",
+                  "aggregator": "last",
+                  "conditional_formats": [
+                    { "comparator": "<", "value": 10000000, "palette": "red_on_white", "hide_value": false },
+                    { "comparator": "<=", "value": 50000000, "palette": "yellow_on_white", "hide_value": false },
+                    { "comparator": ">", "value": 50000000, "palette": "green_on_white", "hide_value": false }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "🎬 Plex Media Server",
+        "show_title": true,
+        "layout_type": "ordered",
+        "background_color": "gray",
+        "widgets": [
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Movie Count",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 0,
+              "requests": [{ "q": "avg:raspberry_home_monitor.plex.movies{*}", "aggregator": "last" }]
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "TV Show Count",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 0,
+              "requests": [{ "q": "avg:raspberry_home_monitor.plex.shows{*}", "aggregator": "last" }]
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Episode Count",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 0,
+              "requests": [{ "q": "avg:raspberry_home_monitor.plex.episodes{*}", "aggregator": "last" }]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Media Library Growth",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.plex.movies{*}",
+                  "display_type": "line",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "dog_classic", "line_type": "solid", "line_width": "normal" },
+                  "metadata": [{ "expression": "avg:raspberry_home_monitor.plex.movies{*}", "alias_name": "Movies" }]
+                },
+                {
+                  "q": "avg:raspberry_home_monitor.plex.shows{*}",
+                  "display_type": "line",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "cool", "line_type": "solid", "line_width": "normal" },
+                  "metadata": [{ "expression": "avg:raspberry_home_monitor.plex.shows{*}", "alias_name": "TV Shows" }]
+                }
+              ],
+              "yaxis": { "label": "Count", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Active Streams",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 0,
+              "requests": [
+                {
+                  "q": "default_zero(sum:raspberry_home_monitor.plex.sessions.active_streams{*}.as_rate() * 60)",
+                  "aggregator": "last"
+                }
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Buffering Streams",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 0,
+              "requests": [
+                {
+                  "q": "default_zero(sum:raspberry_home_monitor.plex.sessions.active_streams{state:buffering}.as_rate() * 60)",
+                  "aggregator": "last",
+                  "conditional_formats": [
+                    { "comparator": ">", "value": 0, "palette": "red_on_white", "hide_value": false },
+                    { "comparator": "<=", "value": 0, "palette": "green_on_white", "hide_value": false }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Streaming Bandwidth",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 1,
+              "requests": [
+                {
+                  "q": "default_zero(avg:raspberry_home_monitor.plex.sessions.bandwidth_kbps{*} * sum:raspberry_home_monitor.plex.sessions.active_streams{*}.as_rate() * 60)",
+                  "aggregator": "last"
+                }
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Streams by Playback Mode",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "default_zero(sum:raspberry_home_monitor.plex.sessions.active_streams{*} by {decision}.as_rate() * 60)",
+                  "display_type": "bars",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "dog_classic" }
+                },
+                {
+                  "q": "default_zero(sum:raspberry_home_monitor.plex.sessions.active_streams{state:buffering}.as_rate() * 60)",
+                  "display_type": "line",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "warm", "line_type": "solid", "line_width": "thick" },
+                  "metadata": [
+                    {
+                      "expression": "default_zero(sum:raspberry_home_monitor.plex.sessions.active_streams{state:buffering}.as_rate() * 60)",
+                      "alias_name": "Buffering"
+                    }
+                  ]
+                }
+              ],
+              "yaxis": { "label": "Streams", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Streaming Bandwidth (LAN vs WAN)",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "default_zero(avg:raspberry_home_monitor.plex.sessions.bandwidth_kbps{*} by {location} * sum:raspberry_home_monitor.plex.sessions.active_streams{*} by {location}.as_rate() * 60)",
+                  "display_type": "area",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "cool", "line_type": "solid", "line_width": "normal" }
+                }
+              ],
+              "yaxis": { "label": "kbps", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Min Transcode Speed",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "min:raspberry_home_monitor.plex.sessions.transcode_speed{*}",
+                  "display_type": "line",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "dog_classic", "line_type": "solid", "line_width": "normal" },
+                  "metadata": [{ "expression": "min:raspberry_home_monitor.plex.sessions.transcode_speed{*}", "alias_name": "Min Speed (x)" }]
+                }
+              ],
+              "markers": [{ "display_type": "error dashed", "label": "1.0x real-time threshold", "value": "y = 1" }],
+              "yaxis": { "label": "Speed (x)", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Completed Watches",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "sum:raspberry_home_monitor.plex.watches{*} by {media_type}.as_count()",
+                  "display_type": "bars",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "dog_classic" }
+                }
+              ],
+              "yaxis": { "label": "Watches", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "query_table",
+              "title": "Now Playing",
+              "title_size": "16",
+              "title_align": "left",
+              "time": { "live_span": "5m" },
+              "requests": [
+                {
+                  "response_format": "scalar",
+                  "formulas": [{ "formula": "query1", "alias": "Bandwidth (kbps)" }],
+                  "queries": [
+                    {
+                      "data_source": "logs",
+                      "name": "query1",
+                      "indexes": ["*"],
+                      "search": { "query": "service:raspberry-home-monitor @type:plex-session" },
+                      "compute": { "aggregation": "avg", "metric": "@stream.bandwidthKbps" },
+                      "group_by": [
+                        { "facet": "@name", "limit": 20 },
+                        { "facet": "@user.name", "limit": 20 },
+                        { "facet": "@player.state", "limit": 20 },
+                        { "facet": "@stream.decision", "limit": 20 }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "list_stream",
+              "title": "Recently Watched",
+              "title_size": "16",
+              "title_align": "left",
+              "requests": [
+                {
+                  "response_format": "event_list",
+                  "query": {
+                    "data_source": "logs_stream",
+                    "query_string": "service:raspberry-home-monitor @type:plex-history"
+                  },
+                  "columns": [
+                    { "field": "@occurredAt", "width": "auto" },
+                    { "field": "@mediaType", "width": "compact" },
+                    { "field": "@name", "width": "full" },
+                    { "field": "@user.name", "width": "auto" }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "⚠️ System Health",
+        "show_title": true,
+        "layout_type": "ordered",
+        "background_color": "red",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Error Rate",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "sum:raspberry_home_monitor.error.rate{*} by {plugin}.as_rate()",
+                  "display_type": "bars",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "warm" }
+                }
+              ],
+              "yaxis": { "label": "Errors per second", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Total Errors (Last Hour)",
+              "title_size": "16",
+              "title_align": "left",
+              "autoscale": true,
+              "precision": 0,
+              "requests": [
+                {
+                  "q": "sum:raspberry_home_monitor.error.rate{*}",
+                  "aggregator": "sum",
+                  "conditional_formats": [
+                    { "comparator": ">", "value": 0, "palette": "red_on_white", "hide_value": false },
+                    { "comparator": "<=", "value": 0, "palette": "green_on_white", "hide_value": false }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "📊 System Overview",
+        "show_title": true,
+        "layout_type": "ordered",
+        "background_color": "vivid_blue",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Temperature by Device",
+              "title_size": "16",
+              "title_align": "left",
+              "show_legend": true,
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.temperature{*} by {name}",
+                  "display_type": "area",
+                  "on_right_yaxis": false,
+                  "style": { "palette": "dog_classic", "line_type": "solid", "line_width": "normal" }
+                }
+              ],
+              "yaxis": { "label": "Temperature (°C)", "include_zero": false }
+            }
+          },
+          {
+            "definition": {
+              "type": "query_table",
+              "title": "Device Activity Summary",
+              "title_size": "16",
+              "title_align": "left",
+              "requests": [
+                {
+                  "q": "avg:raspberry_home_monitor.button.events{*} by {name}",
+                  "aggregator": "sum",
+                  "limit": 10,
+                  "conditional_formats": [{ "comparator": ">", "value": 0, "palette": "green_on_white" }]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
