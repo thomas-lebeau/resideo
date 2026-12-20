@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.2.0](https://github.com/thomas-lebeau/resideo/compare/v4.1.0...v4.2.0) (2026-12-20)
+
+
+### Features
+
+* add automatic daily updates via systemd timer ([#163](https://github.com/thomas-lebeau/resideo/issues/163)) ([91d7dca](https://github.com/thomas-lebeau/resideo/commit/91d7dcaf19d73c3bc57875e0e45e63aef7d6a139))
+* Plex viewing events and Aftershow integration ([#162](https://github.com/thomas-lebeau/resideo/issues/162)) ([778cb57](https://github.com/thomas-lebeau/resideo/commit/778cb57bb1def4e1dc5b80720bec580c080e6d4b))
+
 ## [4.1.0](https://github.com/thomas-lebeau/resideo/compare/v4.0.0...v4.1.0) (2026-12-04)
 
 
