@@ -223,7 +223,7 @@ export class Aftershow {
       if (!succeeded) {
         return false;
       }
-      if (this.queue.length === 0) {
+      if (!this.inFlightFlush && this.queue.length === 0) {
         return true;
       }
     }

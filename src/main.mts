@@ -12,7 +12,10 @@ import { version } from "./commands/version.mts";
 import { update } from "./commands/update.mts";
 import { listPlugins } from "./commands/list-plugins.mts";
 import { forEachPlugin, getUnknownPluginSlugs } from "./utils/plugins.mts";
-import type { AbstractPlugin } from "./shared/AbstractPlugin.mts";
+import type {
+  AbstractPlugin,
+  PluginCheckpoint,
+} from "./shared/AbstractPlugin.mts";
 
 const ONE_MINUTE = 60_000 as const;
 const FLUSH_TIMEOUT = 5_000 as const;
@@ -20,20 +23,27 @@ const FLUSH_TIMEOUT = 5_000 as const;
 async function main(): Promise<void> {
   let isShuttingDown = false;
   let count = 0;
-  const pendingCommits = new Map<typeof AbstractPlugin, () => void>();
+  const pendingCommits = new Map<typeof AbstractPlugin, PluginCheckpoint>();
 
   async function flushAndCommit(): Promise<void> {
     const commitsSnapshot = new Map(pendingCommits);
-    const datadogFlush = datadog.flush().then((ok) => {
-      if (ok) {
-        commitsSnapshot.forEach((commit, Plugin) => {
-          commit();
-          if (pendingCommits.get(Plugin) === commit) {
+    const datadogFlush = datadog.flush().then((result) => {
+      if (result === "ok") {
+        commitsSnapshot.forEach((checkpoint, Plugin) => {
+          checkpoint.commit();
+          if (pendingCommits.get(Plugin) === checkpoint) {
+            pendingCommits.delete(Plugin);
+          }
+        });
+      } else if (result === "dropped") {
+        commitsSnapshot.forEach((checkpoint, Plugin) => {
+          checkpoint.release();
+          if (pendingCommits.get(Plugin) === checkpoint) {
             pendingCommits.delete(Plugin);
           }
         });
       }
-      return ok;
+      return result;
     });
 
     await Promise.all([
@@ -60,9 +70,9 @@ async function main(): Promise<void> {
       if (data) {
         datadog.send(Plugin.slug, data);
         aftershow.send(Plugin.slug, data);
-        const commit = plugin.markEnqueued();
-        if (commit) {
-          pendingCommits.set(Plugin, commit);
+        const checkpoint = plugin.markEnqueued();
+        if (checkpoint) {
+          pendingCommits.set(Plugin, checkpoint);
         }
       }
     });

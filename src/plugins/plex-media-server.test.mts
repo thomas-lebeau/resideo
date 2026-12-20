@@ -620,7 +620,7 @@ describe("PlexMediaServer", () => {
     // Cursor is not persisted until commit() is called after durable enqueue
     assert.equal(getStore()?.lastHistoryViewedAt, viewedAt1 - 10);
 
-    plugin.markEnqueued()?.();
+    plugin.markEnqueued()?.commit();
     assert.equal(getStore()?.lastHistoryViewedAt, viewedAt2);
 
     // Second run with the same history should emit no duplicate history events
@@ -664,7 +664,7 @@ describe("PlexMediaServer", () => {
     });
 
     const data = await plugin.run();
-    plugin.markEnqueued()?.();
+    plugin.markEnqueued()?.commit();
     const events = data.filter((item) => item.type === "plex-history");
 
     assert.equal(events.length, 55);
@@ -706,7 +706,7 @@ describe("PlexMediaServer", () => {
     });
 
     const data = await plugin.run();
-    plugin.markEnqueued()?.();
+    plugin.markEnqueued()?.commit();
     const events = data.filter((item) => item.type === "plex-history");
 
     assert.equal(events.length, 0);
@@ -746,7 +746,7 @@ describe("PlexMediaServer", () => {
       });
 
       const data = await plugin.run();
-      plugin.markEnqueued()?.();
+      plugin.markEnqueued()?.commit();
       const events = data.filter((item) => item.type === "plex-history");
 
       assert.equal(events.length, 1);
@@ -857,7 +857,7 @@ describe("PlexMediaServer", () => {
     const before = Math.floor(Date.now() / 1000);
     await plugin.run();
     assert.equal(getStore(), undefined);
-    plugin.markEnqueued()?.();
+    plugin.markEnqueued()?.commit();
     const after = Math.floor(Date.now() / 1000);
 
     const store = getStore();
@@ -1022,7 +1022,7 @@ describe("PlexMediaServer", () => {
     assert.equal(firstEvents[0].episode.episode, 1);
     assert.equal(firstEvents[99].mediaType, "episode");
     assert.equal(firstEvents[99].episode.episode, 100);
-    plugin.markEnqueued()?.();
+    plugin.markEnqueued()?.commit();
     assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 100 * 60);
 
     const secondData = await plugin.run();
@@ -1032,7 +1032,7 @@ describe("PlexMediaServer", () => {
     assert.equal(secondEvents[0].episode.episode, 101);
     assert.equal(secondEvents[19].mediaType, "episode");
     assert.equal(secondEvents[19].episode.episode, 120);
-    plugin.markEnqueued()?.();
+    plugin.markEnqueued()?.commit();
     assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 120 * 60);
   });
 
@@ -1069,8 +1069,8 @@ describe("PlexMediaServer", () => {
       firstData.filter((item) => item.type === "plex-history").length,
       1
     );
-    const commitFirst = firstRunPlugin.markEnqueued();
-    assert.ok(commitFirst);
+    const checkpoint = firstRunPlugin.markEnqueued();
+    assert.ok(checkpoint);
     // Persisted cursor has not advanced yet because Datadog flush hasn't succeeded
     assert.equal(getStore()?.lastHistoryViewedAt, baseTime);
 
@@ -1083,8 +1083,23 @@ describe("PlexMediaServer", () => {
     );
     assert.equal(secondRunPlugin.markEnqueued(), undefined);
 
+    // Releasing on a non-retryable rejection allows replay without advancing persisted cursor
+    checkpoint.release();
+    assert.equal(getStore()?.lastHistoryViewedAt, baseTime);
+
+    const { plugin: replayPlugin, getStore: getReplayStore } = createPlugin(
+      getStore()
+    );
+    const replayData = await replayPlugin.run();
+    assert.equal(
+      replayData.filter((item) => item.type === "plex-history").length,
+      1
+    );
+    const replayCheckpoint = replayPlugin.markEnqueued();
+    assert.ok(replayCheckpoint);
+
     // Once Datadog flush succeeds, commit persists the cursor and clears in-flight state
-    commitFirst();
-    assert.equal(getStore()?.lastHistoryViewedAt, baseTime + 60);
+    replayCheckpoint.commit();
+    assert.equal(getReplayStore()?.lastHistoryViewedAt, baseTime + 60);
   });
 });

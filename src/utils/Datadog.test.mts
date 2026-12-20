@@ -252,42 +252,63 @@ describe("Datadog.flush", () => {
     );
   });
 
-  test("serializes overlapping flush calls and awaits in-flight delivery before reporting success", async () => {
+  test("serializes overlapping flush calls and awaits subsequent in-flight delivery before reporting success", async () => {
     const datadog = new Datadog();
-    let releaseFirst!: () => void;
-    let firstDone = false;
+    const releases: Array<() => void> = [];
 
     mock.restoreAll();
     mock.method(console, "info", () => {});
     mock.method(console, "warn", () => {});
     mock.method(console, "error", () => {});
     mock.method(globalThis, "fetch", async () => {
-      if (!firstDone) {
-        await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
-        });
-        firstDone = true;
-      }
+      await new Promise<void>((resolve) => {
+        releases.push(resolve);
+      });
       return new Response(null, { status: 202 });
     });
 
     datadog.send("test", ["msg-1"]);
     const firstFlush = datadog.flush();
 
-    let secondFinished = false;
-    const secondFlush = datadog.flush().then((ok) => {
-      secondFinished = true;
-      return ok;
+    // Queue another batch while firstFlush is in flight, then start two more overlapping flushes
+    datadog.send("test", ["msg-2"]);
+    let thirdFinished = false;
+    const secondFlush = datadog.flush();
+    const thirdFlush = datadog.flush().then((result) => {
+      thirdFinished = true;
+      return result;
     });
 
     await Promise.resolve();
-    assert.equal(secondFinished, false);
+    assert.equal(releases.length, 1);
+    assert.equal(thirdFinished, false);
 
-    releaseFirst();
-    const [firstOk, secondOk] = await Promise.all([firstFlush, secondFlush]);
-    assert.equal(firstOk, true);
-    assert.equal(secondOk, true);
-    assert.equal(secondFinished, true);
+    // Finish first flush: secondFlush starts uploading msg-2, thirdFlush must still wait
+    releases[0]();
+    await firstFlush;
+    await Promise.resolve();
+    assert.equal(releases.length, 2);
+    assert.equal(thirdFinished, false);
+
+    releases[1]();
+    const [secondResult, thirdResult] = await Promise.all([
+      secondFlush,
+      thirdFlush,
+    ]);
+    assert.equal(secondResult, "ok");
+    assert.equal(thirdResult, "ok");
+    assert.equal(thirdFinished, true);
+  });
+
+  test("returns 'dropped' when a batch is discarded on a non-retryable 4xx error", async () => {
+    const datadog = new Datadog();
+    datadog.send("test", ["msg-1"]);
+    statuses = [401];
+
+    const result = await datadog.flush();
+
+    assert.equal(result, "dropped");
+    assert.equal(datadog.size, 0);
   });
 });
 

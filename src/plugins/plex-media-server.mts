@@ -987,7 +987,7 @@ export class PlexMediaServer extends AbstractPlugin<
     ].join(":");
   }
 
-  override markEnqueued(): (() => void) | undefined {
+  override markEnqueued() {
     const cursor = this.pendingHistoryCursor;
     this.pendingHistoryCursor = null;
 
@@ -998,11 +998,18 @@ export class PlexMediaServer extends AbstractPlugin<
     PlexMediaServer.inFlightHistoryCursor = cursor;
     const store = this.store;
 
-    return () => {
-      store.set(cursor);
-      if (PlexMediaServer.inFlightHistoryCursor === cursor) {
-        PlexMediaServer.inFlightHistoryCursor = null;
-      }
+    return {
+      commit: () => {
+        store.set(cursor);
+        if (PlexMediaServer.inFlightHistoryCursor === cursor) {
+          PlexMediaServer.inFlightHistoryCursor = null;
+        }
+      },
+      release: () => {
+        if (PlexMediaServer.inFlightHistoryCursor === cursor) {
+          PlexMediaServer.inFlightHistoryCursor = null;
+        }
+      },
     };
   }
 

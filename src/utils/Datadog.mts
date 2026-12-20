@@ -209,16 +209,16 @@ export class Datadog {
     return `${this.searchUrl}?${params.toString()}`;
   }
 
-  private inFlightFlush: Promise<boolean> | null = null;
+  private inFlightFlush: Promise<"ok" | "retry" | "dropped"> | null = null;
 
-  async flush(): Promise<boolean> {
+  async flush(): Promise<"ok" | "retry" | "dropped"> {
     while (this.inFlightFlush) {
-      const succeeded = await this.inFlightFlush;
-      if (!succeeded) {
-        return false;
+      const result = await this.inFlightFlush;
+      if (result !== "ok") {
+        return result;
       }
-      if (this.batch.length === 0) {
-        return true;
+      if (!this.inFlightFlush && this.batch.length === 0) {
+        return "ok";
       }
     }
 
@@ -231,7 +231,7 @@ export class Datadog {
     return await run;
   }
 
-  private async flushOnce(): Promise<boolean> {
+  private async flushOnce(): Promise<"ok" | "retry" | "dropped"> {
     if (this.dropped > 0) {
       logger.warn(
         `Queue full, dropped ${this.dropped} oldest logs since last flush`
@@ -241,7 +241,7 @@ export class Datadog {
 
     if (this.batch.length === 0) {
       logger.info("No logs to send to Datadog");
-      return true;
+      return "ok";
     }
 
     const pending = this.batch.splice(0);
@@ -251,7 +251,7 @@ export class Datadog {
       logger.info(
         `Dry run mode, skipping sending ${pending.length} logs to Datadog`
       );
-      return true;
+      return "ok";
     }
 
     if (!this.apiKey) {
@@ -259,10 +259,11 @@ export class Datadog {
       logger.warn(
         `DD_API_KEY is not set, keeping ${pending.length} logs in queue`
       );
-      return false;
+      return "retry";
     }
 
     let sent = 0;
+    let droppedAny = false;
 
     for (const { logs, body } of this.chunk(pending)) {
       const requestId = randomUUID();
@@ -284,7 +285,7 @@ export class Datadog {
         logger.error(
           new Error("Failed to send data to Datadog", { cause: error })
         );
-        return false;
+        return droppedAny ? "dropped" : "retry";
       }
 
       if (response.ok) {
@@ -297,9 +298,10 @@ export class Datadog {
             cause: new Error(`HTTP error! status: ${response.status}`),
           })
         );
-        return false;
+        return droppedAny ? "dropped" : "retry";
       } else {
         // Retrying would fail the same way, and block the queue forever
+        droppedAny = true;
         logger.error(
           new Error(`Dropped ${logs.length} logs rejected by Datadog`, {
             cause: new Error(`HTTP error! status: ${response.status}`),
@@ -310,7 +312,7 @@ export class Datadog {
       sent += logs.length;
     }
 
-    return true;
+    return droppedAny ? "dropped" : "ok";
   }
 }
 

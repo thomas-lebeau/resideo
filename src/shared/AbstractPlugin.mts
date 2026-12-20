@@ -29,6 +29,11 @@ export type Light = {
   color_temperature?: number;
 };
 
+export type PluginCheckpoint = {
+  commit: () => void;
+  release: () => void;
+};
+
 export type Other = {
   type: string;
   name: string;
@@ -165,11 +170,12 @@ export abstract class AbstractPlugin<
    * (in-memory for Datadog, persisted to disk for Aftershow), before HTTP
    * delivery completes.
    *
-   * Plugins with persisted cursors may return a lightweight commit callback
-   * that advances the on-disk checkpoint once Datadog acknowledges the batch,
-   * without retaining the plugin instance.
+   * Plugins with persisted cursors may return lightweight commit/release
+   * callbacks so the caller can advance the on-disk checkpoint once Datadog
+   * acknowledges the batch, or release the in-flight cursor for replay if
+   * Datadog discards the batch on a non-retryable error.
    */
-  markEnqueued(): (() => void) | undefined {
+  markEnqueued(): PluginCheckpoint | undefined {
     return undefined;
   }
 
