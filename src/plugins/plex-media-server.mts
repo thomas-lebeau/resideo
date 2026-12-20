@@ -1002,12 +1002,20 @@ export class PlexMediaServer extends AbstractPlugin<
 
     PlexMediaServer.inFlightHistoryCursor = cursor;
     const store = this.store;
+    const pluginLogger = this.logger;
 
     return {
       commit: () => {
-        store.set(cursor);
-        if (PlexMediaServer.inFlightHistoryCursor === cursor) {
-          PlexMediaServer.inFlightHistoryCursor = null;
+        try {
+          store.set(cursor);
+        } catch (error) {
+          pluginLogger.warn(
+            `Could not persist Plex history cursor: ${error instanceof Error ? error.message : String(error)}`
+          );
+        } finally {
+          if (PlexMediaServer.inFlightHistoryCursor === cursor) {
+            PlexMediaServer.inFlightHistoryCursor = null;
+          }
         }
       },
       release: () => {

@@ -41,8 +41,17 @@ async function main(): Promise<void> {
       const data = await plugin.run();
 
       if (data) {
-        aftershow.send(Plugin.slug, data);
-        const checkpoint = plugin.markEnqueued();
+        let aftershowEnqueued = true;
+        try {
+          aftershow.send(Plugin.slug, data);
+        } catch (error) {
+          aftershowEnqueued = false;
+          logger.error(
+            error instanceof Error ? error : new Error(String(error))
+          );
+        }
+
+        const checkpoint = aftershowEnqueued ? plugin.markEnqueued() : undefined;
         datadog.send(Plugin.slug, data, checkpoint);
       }
     });

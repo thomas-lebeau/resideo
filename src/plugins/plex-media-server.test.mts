@@ -1102,4 +1102,52 @@ describe("PlexMediaServer", () => {
     replayCheckpoint.commit();
     assert.equal(getReplayStore()?.lastHistoryViewedAt, baseTime + 60);
   });
+
+  test("commit clears in-flight cursor without throwing if store.set fails", async () => {
+    const baseTime = 1_766_800_000;
+    mockPlex({
+      sections: [],
+      history: [
+        {
+          historyKey: "/status/sessions/history/1",
+          ratingKey: "ep-1",
+          grandparentRatingKey: "show-1",
+          grandparentTitle: "Disk Full Show",
+          title: "Episode 1",
+          type: "episode",
+          parentIndex: 1,
+          index: 1,
+          viewedAt: baseTime + 60,
+          accountID: 1,
+        },
+      ],
+      metadata: {
+        "show-1": { ratingKey: "show-1", title: "Disk Full Show", year: 2024 },
+      },
+    });
+
+    const { plugin, getStore } = createPlugin({
+      lastHistoryViewedAt: baseTime,
+      lastHistoryKeys: "[]",
+    });
+    const store = (plugin as unknown as { store: StoreLike }).store;
+    mock.method(store, "set", () => {
+      throw new Error("ENOSPC");
+    });
+
+    await plugin.run();
+    const checkpoint = plugin.markEnqueued();
+    assert.ok(checkpoint);
+
+    // Must not throw and must clear in-flight cursor so subsequent poll can replay
+    assert.doesNotThrow(() => checkpoint.commit());
+    assert.equal(getStore()?.lastHistoryViewedAt, baseTime);
+
+    const { plugin: nextPlugin } = createPlugin(getStore());
+    const nextData = await nextPlugin.run();
+    assert.equal(
+      nextData.filter((item) => item.type === "plex-history").length,
+      1
+    );
+  });
 });
