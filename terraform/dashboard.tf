@@ -414,6 +414,257 @@ resource "datadog_dashboard" "home_monitoring_dashboard" {
           }
         }
       }
+
+      widget {
+        query_value_definition {
+          title       = "Active Streams"
+          title_size  = "16"
+          title_align = "left"
+          autoscale   = true
+          precision   = 0
+
+          request {
+            q          = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{*}.as_rate() * 60)"
+            aggregator = "last"
+          }
+        }
+      }
+
+      widget {
+        query_value_definition {
+          title       = "Buffering Streams"
+          title_size  = "16"
+          title_align = "left"
+          autoscale   = true
+          precision   = 0
+
+          request {
+            q          = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{state:buffering}.as_rate() * 60)"
+            aggregator = "last"
+            conditional_formats {
+              comparator = ">"
+              value      = "0"
+              palette    = "red_on_white"
+            }
+            conditional_formats {
+              comparator = "<="
+              value      = "0"
+              palette    = "green_on_white"
+            }
+          }
+        }
+      }
+
+      widget {
+        query_value_definition {
+          title       = "Streaming Bandwidth"
+          title_size  = "16"
+          title_align = "left"
+          autoscale   = true
+          precision   = 1
+
+          request {
+            q          = "default_zero(avg:${datadog_logs_metric.plex_stream_bandwidth.name}{*} * sum:${datadog_logs_metric.plex_active_streams.name}{*}.as_rate() * 60)"
+            aggregator = "last"
+          }
+        }
+      }
+
+      widget {
+        timeseries_definition {
+          title       = "Streams by Playback Mode"
+          title_size  = "16"
+          title_align = "left"
+          show_legend = true
+
+          request {
+            q            = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{*} by {decision}.as_rate() * 60)"
+            display_type = "bars"
+            style {
+              palette = "dog_classic"
+            }
+          }
+
+          request {
+            q            = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{state:buffering}.as_rate() * 60)"
+            display_type = "line"
+            style {
+              palette    = "warm"
+              line_type  = "solid"
+              line_width = "thick"
+            }
+            metadata {
+              expression = "default_zero(sum:${datadog_logs_metric.plex_active_streams.name}{state:buffering}.as_rate() * 60)"
+              alias_name = "Buffering"
+            }
+          }
+
+          yaxis {
+            label = "Streams"
+          }
+        }
+      }
+
+      widget {
+        timeseries_definition {
+          title       = "Streaming Bandwidth (LAN vs WAN)"
+          title_size  = "16"
+          title_align = "left"
+          show_legend = true
+
+          request {
+            q            = "default_zero(avg:${datadog_logs_metric.plex_stream_bandwidth.name}{*} by {location} * sum:${datadog_logs_metric.plex_active_streams.name}{*} by {location}.as_rate() * 60)"
+            display_type = "area"
+            style {
+              palette    = "cool"
+              line_type  = "solid"
+              line_width = "normal"
+            }
+          }
+
+          yaxis {
+            label = "kbps"
+          }
+        }
+      }
+
+      widget {
+        timeseries_definition {
+          title       = "Min Transcode Speed"
+          title_size  = "16"
+          title_align = "left"
+          show_legend = true
+
+          request {
+            q            = "min:${datadog_logs_metric.plex_transcode_speed.name}{*}"
+            display_type = "line"
+            style {
+              palette    = "dog_classic"
+              line_type  = "solid"
+              line_width = "normal"
+            }
+            metadata {
+              expression = "min:${datadog_logs_metric.plex_transcode_speed.name}{*}"
+              alias_name = "Min Speed (x)"
+            }
+          }
+
+          marker {
+            display_type = "error dashed"
+            label        = "1.0x real-time threshold"
+            value        = "y = 1"
+          }
+
+          yaxis {
+            label = "Speed (x)"
+          }
+        }
+      }
+
+      widget {
+        timeseries_definition {
+          title       = "Completed Watches"
+          title_size  = "16"
+          title_align = "left"
+          show_legend = true
+
+          request {
+            q            = "sum:${datadog_logs_metric.plex_watches.name}{*} by {media_type}.as_count()"
+            display_type = "bars"
+            style {
+              palette = "dog_classic"
+            }
+          }
+
+          yaxis {
+            label = "Watches"
+          }
+        }
+      }
+
+      widget {
+        query_table_definition {
+          title       = "Now Playing"
+          title_size  = "16"
+          title_align = "left"
+          live_span   = "5m"
+
+          request {
+            formula {
+              formula_expression = "query1"
+              alias              = "Bandwidth (kbps)"
+            }
+
+            query {
+              event_query {
+                data_source = "logs"
+                name        = "query1"
+                indexes     = ["*"]
+
+                search {
+                  query = "service:${var.service_name} @type:plex-session"
+                }
+
+                compute {
+                  aggregation = "avg"
+                  metric      = "@stream.bandwidthKbps"
+                }
+
+                group_by {
+                  facet = "@name"
+                  limit = 20
+                }
+                group_by {
+                  facet = "@user.name"
+                  limit = 20
+                }
+                group_by {
+                  facet = "@player.state"
+                  limit = 20
+                }
+                group_by {
+                  facet = "@stream.decision"
+                  limit = 20
+                }
+              }
+            }
+          }
+        }
+      }
+
+      widget {
+        list_stream_definition {
+          title       = "Recently Watched"
+          title_size  = "16"
+          title_align = "left"
+
+          request {
+            response_format = "event_list"
+
+            query {
+              data_source  = "logs_stream"
+              query_string = "service:${var.service_name} @type:plex-history"
+            }
+
+            columns {
+              field = "@occurredAt"
+              width = "auto"
+            }
+            columns {
+              field = "@mediaType"
+              width = "compact"
+            }
+            columns {
+              field = "@name"
+              width = "full"
+            }
+            columns {
+              field = "@user.name"
+              width = "auto"
+            }
+          }
+        }
+      }
     }
   }
 

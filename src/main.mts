@@ -3,6 +3,7 @@
 import "source-map-support/register.js";
 
 import datadog from "./utils/Datadog.mts";
+import aftershow from "./utils/Aftershow.mts";
 import logger from "./utils/Loggers.mts";
 
 import { args } from "./utils/args.mts";
@@ -15,6 +16,13 @@ import type { AbstractPlugin } from "./shared/AbstractPlugin.mts";
 
 const ONE_MINUTE = 60_000 as const;
 const FLUSH_TIMEOUT = 5_000 as const;
+
+async function flushIntegrations(): Promise<void> {
+  await Promise.all([
+    datadog.flush(),
+    aftershow.flush().catch((error) => logger.error(error)),
+  ]);
+}
 
 async function main(): Promise<void> {
   let isShuttingDown = false;
@@ -34,10 +42,19 @@ async function main(): Promise<void> {
 
       if (data) {
         datadog.send(Plugin.slug, data);
+
+        try {
+          aftershow.send(Plugin.slug, data);
+          plugin.commit();
+        } catch (error) {
+          logger.error(
+            error instanceof Error ? error : new Error(String(error))
+          );
+        }
       }
     });
 
-    await datadog.flush();
+    await flushIntegrations();
   }
 
   async function shutdown() {
@@ -50,7 +67,7 @@ async function main(): Promise<void> {
     clearTimeout(timeout);
 
     await forEachPlugin(async (plugin) => plugin.stop());
-    await datadog.flush();
+    await flushIntegrations();
 
     logger.info("Shutting down...");
 
@@ -111,7 +128,10 @@ main().catch(async (error) => {
   try {
     // Best effort: don't let a stalled request delay the exit
     await Promise.race([
-      datadog.flush(),
+      Promise.all([
+        datadog.flush(),
+        aftershow.flush().catch((flushError) => logger.error(flushError)),
+      ]),
       new Promise((resolve) => setTimeout(resolve, FLUSH_TIMEOUT)),
     ]);
   } finally {

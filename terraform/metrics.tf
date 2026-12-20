@@ -345,6 +345,122 @@ resource "datadog_logs_metric" "plex_episode_count" {
   }
 }
 
+# Plex Active Stream Metrics (derived from plex-session; omits @name to keep cardinality low)
+resource "datadog_logs_metric" "plex_active_streams" {
+  name = "${local.name}.plex.sessions.active_streams"
+  filter {
+    query = "service:${var.service_name} @type:plex-session"
+  }
+  compute {
+    aggregation_type = "count"
+  }
+
+  group_by {
+    path     = "env"
+    tag_name = "env"
+  }
+  group_by {
+    path     = "host"
+    tag_name = "host"
+  }
+  group_by {
+    path     = "@stream.decision"
+    tag_name = "decision"
+  }
+  group_by {
+    path     = "@stream.location"
+    tag_name = "location"
+  }
+  group_by {
+    path     = "@player.state"
+    tag_name = "state"
+  }
+  group_by {
+    path     = "@player.relayed"
+    tag_name = "relayed"
+  }
+  group_by {
+    path     = "@stream.transcode.hwAccelerated"
+    tag_name = "hw_accelerated"
+  }
+}
+
+resource "datadog_logs_metric" "plex_stream_bandwidth" {
+  name = "${local.name}.plex.sessions.bandwidth_kbps"
+  filter {
+    query = "service:${var.service_name} @type:plex-session @stream.bandwidthKbps:*"
+  }
+  compute {
+    aggregation_type = "distribution"
+    path             = "@stream.bandwidthKbps"
+  }
+
+  group_by {
+    path     = "env"
+    tag_name = "env"
+  }
+  group_by {
+    path     = "host"
+    tag_name = "host"
+  }
+  group_by {
+    path     = "@stream.location"
+    tag_name = "location"
+  }
+}
+
+resource "datadog_logs_metric" "plex_transcode_speed" {
+  name = "${local.name}.plex.sessions.transcode_speed"
+  filter {
+    query = "service:${var.service_name} @type:plex-session @stream.transcode.speed:*"
+  }
+  compute {
+    aggregation_type = "distribution"
+    path             = "@stream.transcode.speed"
+  }
+
+  group_by {
+    path     = "env"
+    tag_name = "env"
+  }
+  group_by {
+    path     = "host"
+    tag_name = "host"
+  }
+  group_by {
+    path     = "@stream.transcode.hwAccelerated"
+    tag_name = "hw_accelerated"
+  }
+}
+
+# Plex Completed Watches (omits @name to keep cardinality low: only media_type x user)
+resource "datadog_logs_metric" "plex_watches" {
+  name = "${local.name}.plex.watches"
+  filter {
+    query = "service:${var.service_name} @type:plex-history"
+  }
+  compute {
+    aggregation_type = "count"
+  }
+
+  group_by {
+    path     = "env"
+    tag_name = "env"
+  }
+  group_by {
+    path     = "host"
+    tag_name = "host"
+  }
+  group_by {
+    path     = "@mediaType"
+    tag_name = "media_type"
+  }
+  group_by {
+    path     = "@user.name"
+    tag_name = "user"
+  }
+}
+
 # Error Rate Metrics
 resource "datadog_logs_metric" "error_rate" {
   name = "${local.name}.error.rate"
@@ -720,6 +836,32 @@ resource "datadog_metric_metadata" "plex_episode_count_metadata" {
   metric      = datadog_logs_metric.plex_episode_count.name
   type        = "gauge"
   description = "Number of TV shows episodes in Plex library"
+}
+
+resource "datadog_metric_metadata" "plex_active_streams_metadata" {
+  metric      = datadog_logs_metric.plex_active_streams.name
+  type        = "count"
+  description = "Active Plex playback streams sampled per minute, tagged by decision, location, player state, relayed, and hardware acceleration"
+}
+
+resource "datadog_metric_metadata" "plex_stream_bandwidth_metadata" {
+  metric      = datadog_logs_metric.plex_stream_bandwidth.name
+  type        = "gauge"
+  unit        = "kilobit"
+  per_unit    = "second"
+  description = "Plex stream bandwidth in kbps, tagged by location (lan/wan)"
+}
+
+resource "datadog_metric_metadata" "plex_transcode_speed_metadata" {
+  metric      = datadog_logs_metric.plex_transcode_speed.name
+  type        = "gauge"
+  description = "Plex transcode speed multiplier (< 1.0 indicates buffering risk)"
+}
+
+resource "datadog_metric_metadata" "plex_watches_metadata" {
+  metric      = datadog_logs_metric.plex_watches.name
+  type        = "count"
+  description = "Count of completed Plex movie and episode watches"
 }
 
 resource "datadog_metric_metadata" "error_rate_metadata" {
