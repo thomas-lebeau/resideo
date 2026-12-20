@@ -291,23 +291,85 @@ describe("Datadog.flush", () => {
     assert.equal(thirdFinished, false);
 
     releases[1]();
-    const [secondResult, thirdResult] = await Promise.all([
-      secondFlush,
-      thirdFlush,
-    ]);
-    assert.equal(secondResult, "ok");
-    assert.equal(thirdResult, "ok");
+    await Promise.all([secondFlush, thirdFlush]);
     assert.equal(thirdFinished, true);
   });
 
-  test("returns 'dropped' when a batch is discarded on a non-retryable 4xx error", async () => {
+  test("commits a checkpoint only after all of its logs are acknowledged", async () => {
+    const datadog = new Datadog({ maxBatchEntries: 1 });
+    let committed = 0;
+    let released = 0;
+
+    datadog.send("plex-media-server", ["ep-1", "ep-2"], {
+      commit: () => committed++,
+      release: () => released++,
+    });
+
+    statuses = [202, 503];
+    await datadog.flush();
+    assert.equal(committed, 0);
+    assert.equal(released, 0);
+
+    statuses = [202];
+    await datadog.flush();
+    assert.equal(committed, 1);
+    assert.equal(released, 0);
+  });
+
+  test("releases a checkpoint instead of committing when any of its logs are evicted from the queue", async () => {
+    const datadog = new Datadog({ maxQueueSize: 2 });
+    let committed = 0;
+    let released = 0;
+
+    datadog.send("plex-media-server", ["ep-1", "ep-2"], {
+      commit: () => committed++,
+      release: () => released++,
+    });
+    // Evict ep-1 while ep-2 survives
+    datadog.send("other-plugin", ["other-1"]);
+
+    await datadog.flush();
+    assert.equal(committed, 0);
+    assert.equal(released, 1);
+  });
+
+  test("keeps a queued checkpoint in flight when an earlier unrelated chunk gets 400 and its own chunk gets 503", async () => {
+    const datadog = new Datadog({ maxBatchEntries: 1 });
+    let committed = 0;
+    let released = 0;
+
+    datadog.send("other-plugin", ["bad-log"]);
+    datadog.send("plex-media-server", ["ep-1"], {
+      commit: () => committed++,
+      release: () => released++,
+    });
+
+    statuses = [400, 503];
+    await datadog.flush();
+    assert.equal(committed, 0);
+    assert.equal(released, 0);
+    assert.equal(datadog.size, 1);
+
+    statuses = [202];
+    await datadog.flush();
+    assert.equal(committed, 1);
+    assert.equal(released, 0);
+  });
+
+  test("releases a checkpoint when its chunk is discarded on a non-retryable 4xx error", async () => {
     const datadog = new Datadog();
-    datadog.send("test", ["msg-1"]);
+    let committed = 0;
+    let released = 0;
+
+    datadog.send("plex-media-server", ["ep-1"], {
+      commit: () => committed++,
+      release: () => released++,
+    });
     statuses = [401];
 
-    const result = await datadog.flush();
-
-    assert.equal(result, "dropped");
+    await datadog.flush();
+    assert.equal(committed, 0);
+    assert.equal(released, 1);
     assert.equal(datadog.size, 0);
   });
 });

@@ -763,7 +763,12 @@ export class PlexMediaServer extends AbstractPlugin<
     plexVersion: string,
     serverMachineIdentifier: string
   ): Promise<PlexHistoryEvent[]> {
-    const stored = PlexMediaServer.inFlightHistoryCursor ?? this.store.get();
+    // Wait for the previous history batch to be committed or released before emitting another
+    if (PlexMediaServer.inFlightHistoryCursor) {
+      return [];
+    }
+
+    const stored = this.store.get();
     const storedLastViewedAt =
       typeof stored?.lastHistoryViewedAt === "number"
         ? stored.lastHistoryViewedAt

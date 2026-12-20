@@ -12,48 +12,21 @@ import { version } from "./commands/version.mts";
 import { update } from "./commands/update.mts";
 import { listPlugins } from "./commands/list-plugins.mts";
 import { forEachPlugin, getUnknownPluginSlugs } from "./utils/plugins.mts";
-import type {
-  AbstractPlugin,
-  PluginCheckpoint,
-} from "./shared/AbstractPlugin.mts";
+import type { AbstractPlugin } from "./shared/AbstractPlugin.mts";
 
 const ONE_MINUTE = 60_000 as const;
 const FLUSH_TIMEOUT = 5_000 as const;
 
+async function flushIntegrations(): Promise<void> {
+  await Promise.all([
+    datadog.flush(),
+    aftershow.flush().catch((error) => logger.error(error)),
+  ]);
+}
+
 async function main(): Promise<void> {
   let isShuttingDown = false;
   let count = 0;
-  const pendingCommits = new Map<typeof AbstractPlugin, PluginCheckpoint>();
-
-  async function flushAndCommit(): Promise<void> {
-    const commitsSnapshot = new Map(pendingCommits);
-    const datadogFlush = datadog.flush().then((result) => {
-      if (result === "ok") {
-        commitsSnapshot.forEach((checkpoint, Plugin) => {
-          checkpoint.commit();
-          if (pendingCommits.get(Plugin) === checkpoint) {
-            pendingCommits.delete(Plugin);
-          }
-        });
-      } else if (result === "dropped") {
-        commitsSnapshot.forEach((checkpoint, Plugin) => {
-          checkpoint.release();
-          if (pendingCommits.get(Plugin) === checkpoint) {
-            pendingCommits.delete(Plugin);
-          }
-        });
-      }
-      return result;
-    });
-
-    await Promise.all([
-      datadogFlush,
-      aftershow.flush().catch((error) => {
-        logger.error(error);
-        return false;
-      }),
-    ]);
-  }
 
   async function collectAndSendData() {
     count++;
@@ -68,16 +41,13 @@ async function main(): Promise<void> {
       const data = await plugin.run();
 
       if (data) {
-        datadog.send(Plugin.slug, data);
         aftershow.send(Plugin.slug, data);
         const checkpoint = plugin.markEnqueued();
-        if (checkpoint) {
-          pendingCommits.set(Plugin, checkpoint);
-        }
+        datadog.send(Plugin.slug, data, checkpoint);
       }
     });
 
-    await flushAndCommit();
+    await flushIntegrations();
   }
 
   async function shutdown() {
@@ -90,7 +60,7 @@ async function main(): Promise<void> {
     clearTimeout(timeout);
 
     await forEachPlugin(async (plugin) => plugin.stop());
-    await flushAndCommit();
+    await flushIntegrations();
 
     logger.info("Shutting down...");
 
