@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.3.0](https://github.com/thomas-lebeau/resideo/compare/v4.2.0...v4.3.0) (2026-12-20)
+
+
+### Features
+
+* **philips-tv:** track current app via Android TV Remote v2 ([#166](https://github.com/thomas-lebeau/resideo/issues/166)) ([2e5e322](https://github.com/thomas-lebeau/resideo/commit/2e5e32210d88689fcc4024d941749eb85082b4b1))
+
 ## [4.2.0](https://github.com/thomas-lebeau/resideo/compare/v4.1.0...v4.2.0) (2026-12-20)
 
 
