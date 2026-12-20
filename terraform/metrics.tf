@@ -668,6 +668,11 @@ resource "datadog_logs_metric" "tv_state" {
     path     = "@power_state"
     tag_name = "power_state"
   }
+
+  group_by {
+    path     = "@current_app"
+    tag_name = "current_app"
+  }
 }
 
 resource "datadog_logs_metric" "tv_volume" {
