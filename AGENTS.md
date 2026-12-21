@@ -37,4 +37,4 @@
 
 ## Releases
 
-Releases are cut by the `release` GitHub workflow, which bumps the version, tags it and publishes the release notes and binaries. There is no `CHANGELOG.md`: see [GitHub Releases](https://github.com/thomas-lebeau/resideo/releases) for the changelog.
+Releases are cut by the `release` GitHub workflow with release-please. On each push to `main`, it opens or updates a release PR that bumps the version and updates `CHANGELOG.md` from the commit messages. Merging that PR tags the release and publishes the release notes and binaries on [GitHub Releases](https://github.com/thomas-lebeau/resideo/releases). Don't edit `CHANGELOG.md` by hand.
