@@ -26,6 +26,7 @@
 - **Entry point**: `src/main.mts` parses args, then every minute runs each enabled plugin (`src/plugins/index.mts` is the registry) and sends its result to Datadog as a log. Plugins with `static interval = n` run every `n` minutes.
 - **Plugins** extend `AbstractPlugin` (`src/shared/AbstractPlugin.mts`), which provides `this.config` (required env vars), `this.logger` and `this.store` (per-plugin key-value store persisted with `conf`).
 - **Datadog** (`src/utils/Datadog.mts`) is a singleton queue of logs. `send()` only enqueues; `flush()` (called once per cycle and on shutdown) chunks the queue to fit intake limits, requeues on network/retryable errors and drops oldest entries when the queue is full.
+- **HomeKit** (`src/utils/HomeKit.mts`) is an optional HAP bridge (on when `HOMEKIT_PIN` is set). `main.mts` passes each plugin result to `update()` next to `datadog.send()`. Data is mapped to HomeKit services by its `type` (`SERVICES`), so a plugin opts in just by returning a mapped shape such as `Thermometer`. Known accessories are persisted and recreated at startup, so Home keeps their rooms and automations.
 - **Logger** (`src/utils/Loggers.mts`) writes to the console and forwards `warn`/`error` to the Datadog queue.
 
 ### Logger ↔ Datadog circular import

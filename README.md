@@ -205,6 +205,24 @@ Before using the Philips TV plugin, you need to pair with your TV to obtain the 
 5. The script will display your `PHILIPS_TV_DEVICE_ID` and `PHILIPS_TV_AUTH_KEY`
 6. Add these to your `.env` file along with the `PHILIPS_TV_HOST`
 
+### Apple Home (HomeKit)
+
+The app can also expose some plugin data to Apple Home as a HomeKit bridge named "Home Monitor". It is read-only and off by default:
+
+- `HOMEKIT_PIN`: Setup code to pair the bridge, formatted like `123-45-678`. Setting it turns the bridge on.
+- `HOMEKIT_PORT`: TCP port of the bridge (defaults to `51826`)
+
+| Data                                     | Accessory in Apple Home                                                  |
+| ---------------------------------------- | ------------------------------------------------------------------------ |
+| ThermoBeacon and DHT22 thermometers      | Temperature and humidity sensors, plus battery level when it is reported |
+| Balay dishwasher                         | "Running" occupancy sensor and "Door" contact sensor                     |
+
+To pair, open the Home app, tap **+** > **Add Accessory** > **More options…**, pick "Home Monitor" and enter the setup code. The Pi must be on the same network as your Apple devices, with mDNS (UDP port 5353) and the bridge port reachable. Use a home hub (Apple TV or HomePod) for automations and remote access.
+
+Values are updated each time the plugin runs (every minute). An accessory shows "No Response" when it hasn't been updated for 10 minutes, e.g. a ThermoBeacon out of range. Accessories are named after the sensor names in your configuration: renaming a sensor adds a new accessory, so remove the old one from the Home app.
+
+Pairing data is stored in a `homekit/` directory next to the plugin store. To reset pairing, stop the service, delete that directory and remove the bridge from the Home app.
+
 ## How It Works
 
 The application uses a plugin-based architecture:
@@ -212,7 +230,7 @@ The application uses a plugin-based architecture:
 1. **Plugin Registry**: Loads the plugins listed in `src/plugins/index.mts`
 2. **Data Collection**: Each plugin collects data from its respective source (APIs, local devices, etc.)
 3. **Data Transformation**: Plugins return data in a standardized format
-4. **Log Submission**: The main application sends the collected data to Datadog as logs
+4. **Log Submission**: The main application sends the collected data to Datadog as logs, and to Apple Home when the [HomeKit bridge](#apple-home-homekit) is enabled
 5. **Scheduling**: Runs continuously as a systemd service, running each plugin every minute (or every `interval` minutes, e.g. 10 for the speed test)
 
 Each plugin runs independently, so if one fails, others continue to operate normally.

@@ -22,6 +22,7 @@
     "eventsource": "^4.1.0",
     "fast-speedtest-api": "^0.3.2",
     "glob": "^14.0.9",
+    "hap-nodejs": "^0.14.3",
     "node-dht-sensor": "^0.5.5",
     "oui-data": "2.1.42",
     "semver": "^7.8.6",
