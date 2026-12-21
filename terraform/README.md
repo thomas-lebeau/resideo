@@ -9,36 +9,59 @@ This Terraform configuration creates log-based metrics in Datadog from the logs 
    - Get these from [Datadog Organization Settings](https://app.datadoghq.eu/organization-settings/api-keys)
 3. **Your home monitoring system running** and sending logs to Datadog
 
-## Metrics Created
+## Resources Created
 
-This configuration creates the following metrics from your logs:
+- Log-based metrics (`metrics.tf`), all prefixed with `raspberry_home_monitor.`
+- The Datadog dashboard (`dashboard.tf`, loaded from `dashboard.json`)
+- The `main` log index with an exclusion filter for 99.9% of `status:info` logs (`logs.tf`)
+
+For the full list of metrics, with their filters, values, units and tags, see [docs/integrations.md](../docs/integrations.md#metrics).
 
 ### Environmental Metrics
-- `raspberry_home_monitor.temperature` - Temperature readings from thermometers 
+- `raspberry_home_monitor.temperature` - Temperature readings from thermometers
 - `raspberry_home_monitor.humidity` - Humidity readings from thermometers
-
+- `raspberry_home_monitor.battery_level` - Battery levels from ThermoBeacon sensors and Philips Hue buttons
+- `raspberry_home_monitor.rssi` - Bluetooth signal strength of ThermoBeacon sensors
 
 ### Thermostat Metrics
 - `raspberry_home_monitor.thermostat.state` - Thermostat on/off state
 - `raspberry_home_monitor.thermostat.target_temperature` - Target temperature settings
-- `raspberry_home_monitor.thermostat.operation_mode` - Current oeration mode
-
-### Device Health Metrics
-- `raspberry_home_monitor.battery_level` - Battery levels from ThermoBeacon sensors and Philips Hue buttons
-- `raspberry_home_monitor.internet_speed` - Internet speed test results
+- `raspberry_home_monitor.thermostat.operation_mode` - Current operation mode (heating or cooling)
 
 ### Philips Hue Metrics
 - `raspberry_home_monitor.light.state` - Light on/off states
 - `raspberry_home_monitor.light.brightness` - Light brightness levels
+- `raspberry_home_monitor.light.color_temperature` - Light color temperature (mirek)
 - `raspberry_home_monitor.button.events` - Button press events from Hue buttons
 
-### Plex Media Center Metrics
-- `raspberry_home_monitor.plex_movies` - Movie library counts
-- `raspberry_home_monitor.plex_shows` - TV show library counts  
-- `raspberry_home_monitor.plex_episodes` - Episode counts
+### Philips TV Metrics
+- `raspberry_home_monitor.tv.state` - TV on/off state
+- `raspberry_home_monitor.tv.volume` - TV volume
+- `raspberry_home_monitor.tv.muted` - TV muted state
+
+### Plex Media Server Metrics
+- `raspberry_home_monitor.plex.movies` - Movie library counts
+- `raspberry_home_monitor.plex.shows` - TV show library counts
+- `raspberry_home_monitor.plex.episodes` - Episode counts
+- `raspberry_home_monitor.plex.sessions.active_streams` - Streams in progress
+- `raspberry_home_monitor.plex.sessions.bandwidth_kbps` - Stream bandwidth
+- `raspberry_home_monitor.plex.sessions.transcode_speed` - Transcode speed
+- `raspberry_home_monitor.plex.watches` - Watched movies and episodes
+
+### Network Metrics
+- `raspberry_home_monitor.internet.speed` - Internet download speed (bits per second)
+- `raspberry_home_monitor.wan.state`, `.uptime`, `.bytes_received`, `.bytes_sent` - Huawei router WAN connection
+- `raspberry_home_monitor.wan.optical_rx_power` - Received optical power (dBm)
+
+### Appliance and Service Metrics
+- `raspberry_home_monitor.dishwasher.state` - Dishwasher running state
+- `raspberry_home_monitor.dishwasher.door_state` - Dishwasher door state
+- `raspberry_home_monitor.transmission.*` - Transmission torrent counts, speeds and totals
 
 ### System Health
-- `raspberry_home_monitor.errors` - Error rate by plugin
+- `raspberry_home_monitor.error.rate` - Error logs by plugin
+- `raspberry_home_monitor.event.count` - All logs by status and version
+- `raspberry_home_monitor.home_monitor.uptime` - Uptime of the home monitor
 
 ## Setup Instructions
 
