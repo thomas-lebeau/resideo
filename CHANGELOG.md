@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.4.0](https://github.com/thomas-lebeau/resideo/compare/v4.3.0...v4.4.0) (2026-12-21)
+
+
+### Features
+
+* report Philips Hue rooms and zones ([#169](https://github.com/thomas-lebeau/resideo/issues/169)) ([339d485](https://github.com/thomas-lebeau/resideo/commit/339d485d00441bec63e8c1678d33837a43d70b46))
+
 ## [4.3.0](https://github.com/thomas-lebeau/resideo/compare/v4.2.0...v4.3.0) (2026-12-20)
 
 
