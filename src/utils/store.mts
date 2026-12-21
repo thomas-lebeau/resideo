@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import Conf from "conf";
 import { config } from "./config.mts";
 
@@ -5,6 +6,11 @@ const store = new Conf({
   projectName: config.PACKAGE_NAME,
   projectVersion: config.PACKAGE_VERSION,
 });
+
+/**
+ * Directory of the store file, for other persisted data (e.g. HomeKit pairings)
+ */
+export const storeDirectory = dirname(store.path);
 
 export class Store<
   T extends Record<string, string | number | boolean>,

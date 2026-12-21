@@ -5,6 +5,7 @@ import "source-map-support/register.js";
 import datadog from "./utils/Datadog.mts";
 import aftershow from "./utils/Aftershow.mts";
 import logger from "./utils/Loggers.mts";
+import homekit from "./utils/HomeKit.mts";
 
 import { args } from "./utils/args.mts";
 import { help } from "./commands/help.mts";
@@ -42,6 +43,7 @@ async function main(): Promise<void> {
 
       if (data) {
         datadog.send(Plugin.slug, data);
+        homekit.update(Plugin.slug, data);
 
         try {
           aftershow.send(Plugin.slug, data);
@@ -67,6 +69,7 @@ async function main(): Promise<void> {
     clearTimeout(timeout);
 
     await forEachPlugin(async (plugin) => plugin.stop());
+    await homekit.stop();
     await flushIntegrations();
 
     logger.info("Shutting down...");
@@ -107,6 +110,9 @@ async function main(): Promise<void> {
   }
 
   datadog.assertCanSend();
+
+  // HomeKit is optional: keep sending data to Datadog if it can't start
+  await homekit.start().catch((error) => logger.error(error));
 
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
