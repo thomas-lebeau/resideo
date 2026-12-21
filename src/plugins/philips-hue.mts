@@ -20,6 +20,16 @@ type ButtonWithoutEvent = AbstractButton & {
 
 type Button = ButtonWithEvent | ButtonWithoutEvent;
 
+type GroupType = "room" | "zone";
+
+type LightGroup = {
+  type: "light_group";
+  group_type: GroupType;
+  name: string;
+  state: 0 | 1;
+  brightness?: number;
+};
+
 type LightResponse = Array<{
   id_v1: string;
   metadata: {
@@ -79,8 +89,34 @@ type DeviceResponse = Array<{
   };
 }>;
 
+// Rooms and zones share the same shape; their state lives in a grouped_light
+type GroupResponse = Array<{
+  id: string;
+  metadata: {
+    name: string;
+  };
+}>;
+
+type GroupedLightResponse = Array<{
+  owner: {
+    rid: string;
+    rtype: GroupType | "bridge_home";
+  };
+  // true if any light in the group is on
+  on: {
+    on: boolean;
+  };
+  // Average brightness of the lights that are on. Absent when no light in the group is dimmable
+  dimming?: {
+    brightness: number;
+  };
+}>;
+
 type Endpoint =
   | "/resource/light"
+  | "/resource/room"
+  | "/resource/zone"
+  | "/resource/grouped_light"
   | "/resource/button"
   | "/resource/device_power"
   | "/resource/device"
@@ -88,6 +124,10 @@ type Endpoint =
 
 type Response<T extends Endpoint> = T extends "/resource/light"
   ? LightResponse
+  : T extends "/resource/room" | "/resource/zone"
+  ? GroupResponse
+  : T extends "/resource/grouped_light"
+  ? GroupedLightResponse
   : T extends "/resource/device_power"
   ? DevicePowerResponse
   : T extends "/resource/button"
@@ -106,8 +146,11 @@ const STATE = {
 const CONFIG = ["HUE_USERNAME", "HUE_HOST"] as const;
 const ONE_MINUTE = 60_000 as const;
 
-export class PhilipsHue extends AbstractPlugin<Light | Button, typeof CONFIG> {
-  static readonly description = "Philips Hue lights and buttons";
+export class PhilipsHue extends AbstractPlugin<
+  Light | LightGroup | Button,
+  typeof CONFIG
+> {
+  static readonly description = "Philips Hue lights, rooms, zones and buttons";
   private readonly baseUrl: string;
 
   constructor() {
@@ -166,6 +209,37 @@ export class PhilipsHue extends AbstractPlugin<Light | Button, typeof CONFIG> {
     });
   }
 
+  private processGroupResponse(
+    groupedLightResponse: Response<"/resource/grouped_light">,
+    roomResponse: Response<"/resource/room">,
+    zoneResponse: Response<"/resource/zone">
+  ): Array<LightGroup | undefined> {
+    const groups = [
+      ...roomResponse.map((room) => ({ ...room, group_type: "room" as const })),
+      ...zoneResponse.map((zone) => ({ ...zone, group_type: "zone" as const })),
+    ];
+
+    return groups.map((group) => {
+      const groupedLight = groupedLightResponse.find(
+        (groupedLight) => groupedLight.owner.rid === group.id
+      );
+
+      if (!groupedLight) {
+        return;
+      }
+
+      return {
+        type: "light_group",
+        group_type: group.group_type,
+        name: group.metadata.name,
+        state: groupedLight.on.on ? STATE.On : STATE.Off,
+        ...(groupedLight.dimming && {
+          brightness: groupedLight.dimming.brightness,
+        }),
+      } satisfies LightGroup;
+    });
+  }
+
   private processButtonResponse(
     buttonResponse: Response<"/resource/button">,
     deviceResponse: Response<"/resource/device">,
@@ -216,12 +290,18 @@ export class PhilipsHue extends AbstractPlugin<Light | Button, typeof CONFIG> {
     const [
       lightResponse,
       connectivityResponse,
+      groupedLightResponse,
+      roomResponse,
+      zoneResponse,
       buttonResponse,
       deviceResponse,
       devicePowerResponse,
     ] = await Promise.all([
       this.fetch("/resource/light"),
       this.fetch("/resource/zigbee_connectivity"),
+      this.fetch("/resource/grouped_light"),
+      this.fetch("/resource/room"),
+      this.fetch("/resource/zone"),
       this.fetch("/resource/button"),
       this.fetch("/resource/device"),
       this.fetch("/resource/device_power"),
@@ -229,6 +309,11 @@ export class PhilipsHue extends AbstractPlugin<Light | Button, typeof CONFIG> {
 
     return [
       ...this.processLightResponse(lightResponse, connectivityResponse),
+      ...this.processGroupResponse(
+        groupedLightResponse,
+        roomResponse,
+        zoneResponse
+      ),
       ...this.processButtonResponse(
         buttonResponse,
         deviceResponse,

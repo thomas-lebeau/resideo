@@ -50,6 +50,33 @@ const responses: Record<string, unknown[]> = {
     { id_v1: "/lights/4", status: "connected" },
     { id_v1: "/lights/5", status: "connected" },
   ],
+  "/resource/room": [
+    { id: "room-1", metadata: { name: "Living room" } },
+    { id: "room-2", metadata: { name: "Bathroom" } },
+    // Room without a grouped_light is dropped
+    { id: "room-3", metadata: { name: "Attic" } },
+  ],
+  "/resource/zone": [{ id: "zone-1", metadata: { name: "Downstairs" } }],
+  "/resource/grouped_light": [
+    {
+      owner: { rid: "room-1", rtype: "room" },
+      on: { on: true },
+      dimming: { brightness: 60 },
+    },
+    // Group of non-dimmable lights reports no brightness
+    { owner: { rid: "room-2", rtype: "room" }, on: { on: false } },
+    {
+      owner: { rid: "zone-1", rtype: "zone" },
+      on: { on: true },
+      dimming: { brightness: 40 },
+    },
+    // The implicit "All lights" group is not reported
+    {
+      owner: { rid: "bridge-home", rtype: "bridge_home" },
+      on: { on: true },
+      dimming: { brightness: 50 },
+    },
+  ],
   "/resource/button": [
     {
       id_v1: "/sensors/1",
@@ -108,7 +135,7 @@ describe("PhilipsHue", () => {
     mock.restoreAll();
   });
 
-  test("run reports lights and buttons from the bridge", async () => {
+  test("run reports lights, groups and buttons from the bridge", async () => {
     const fetchMock = mock.method(
       globalThis,
       "fetch",
@@ -142,6 +169,21 @@ describe("PhilipsHue", () => {
       { type: "light", name: "Smart plug", state: 1 },
       // Colour-only lights report no colour temperature
       { type: "light", name: "Colour bulb", state: 1, brightness: 50 },
+      {
+        type: "light_group",
+        group_type: "room",
+        name: "Living room",
+        state: 1,
+        brightness: 60,
+      },
+      { type: "light_group", group_type: "room", name: "Bathroom", state: 0 },
+      {
+        type: "light_group",
+        group_type: "zone",
+        name: "Downstairs",
+        state: 1,
+        brightness: 40,
+      },
       // Recent event: reported with its timestamp
       {
         type: "button",
@@ -161,7 +203,7 @@ describe("PhilipsHue", () => {
       // Buttons without a device name are dropped
     ]);
 
-    assert.equal(fetchMock.mock.callCount(), 5);
+    assert.equal(fetchMock.mock.callCount(), 8);
     const [url, init] = fetchMock.mock.calls[0].arguments as unknown as [
       string,
       { headers: Record<string, string> },
