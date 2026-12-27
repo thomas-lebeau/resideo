@@ -715,6 +715,29 @@ resource "datadog_logs_metric" "tv_muted" {
   }
 }
 
+# Ceiling Fan Metrics
+resource "datadog_logs_metric" "fan" {
+  for_each = toset(["state", "speed"])
+
+  name = "${local.name}.fan.${each.key}"
+  filter {
+    query = "service:${var.service_name} @type:fan @${each.key}:*"
+  }
+  compute {
+    aggregation_type = "distribution"
+    path             = "@${each.key}"
+  }
+
+  # Apply all common group_by configurations
+  dynamic "group_by" {
+    for_each = local.common_group_by
+    content {
+      path     = group_by.value.path
+      tag_name = group_by.value.tag_name
+    }
+  }
+}
+
 # Home Monitor Metrics
 resource "datadog_logs_metric" "home_monitor_uptime" {
   name = "${local.name}.home_monitor.uptime"
@@ -1006,6 +1029,19 @@ resource "datadog_metric_metadata" "tv_muted_metadata" {
   metric      = datadog_logs_metric.tv_muted.name
   type        = "distribution"
   description = "TV muted state (false=not muted, true=muted)"
+}
+
+# Ceiling Fan Metric Metadata
+resource "datadog_metric_metadata" "fan_state_metadata" {
+  metric      = datadog_logs_metric.fan["state"].name
+  type        = "distribution"
+  description = "Fan state (0=off, 1=on)"
+}
+
+resource "datadog_metric_metadata" "fan_speed_metadata" {
+  metric      = datadog_logs_metric.fan["speed"].name
+  type        = "distribution"
+  description = "Fan speed, from 0 (off) to 6"
 }
 
 # Home Monitor Metric Metadata
