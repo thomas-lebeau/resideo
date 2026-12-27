@@ -715,6 +715,29 @@ resource "datadog_logs_metric" "tv_muted" {
   }
 }
 
+# Smart Plug Metrics
+resource "datadog_logs_metric" "smart_plug" {
+  for_each = toset(["state", "power", "voltage", "current", "energy"])
+
+  name = "${local.name}.smart_plug.${each.key}"
+  filter {
+    query = "service:${var.service_name} @type:smart-plug @${each.key}:*"
+  }
+  compute {
+    aggregation_type = "distribution"
+    path             = "@${each.key}"
+  }
+
+  # Apply all common group_by configurations
+  dynamic "group_by" {
+    for_each = local.common_group_by
+    content {
+      path     = group_by.value.path
+      tag_name = group_by.value.tag_name
+    }
+  }
+}
+
 # Home Monitor Metrics
 resource "datadog_logs_metric" "home_monitor_uptime" {
   name = "${local.name}.home_monitor.uptime"
@@ -1006,6 +1029,40 @@ resource "datadog_metric_metadata" "tv_muted_metadata" {
   metric      = datadog_logs_metric.tv_muted.name
   type        = "distribution"
   description = "TV muted state (false=not muted, true=muted)"
+}
+
+# Smart Plug Metric Metadata
+resource "datadog_metric_metadata" "smart_plug_state_metadata" {
+  metric      = datadog_logs_metric.smart_plug["state"].name
+  type        = "distribution"
+  description = "Smart plug state (0=off, 1=on)"
+}
+
+resource "datadog_metric_metadata" "smart_plug_power_metadata" {
+  metric      = datadog_logs_metric.smart_plug["power"].name
+  type        = "distribution"
+  unit        = "watt"
+  description = "Power drawn through the smart plug"
+}
+
+resource "datadog_metric_metadata" "smart_plug_voltage_metadata" {
+  metric      = datadog_logs_metric.smart_plug["voltage"].name
+  type        = "distribution"
+  unit        = "volt"
+  description = "Mains voltage at the smart plug"
+}
+
+resource "datadog_metric_metadata" "smart_plug_current_metadata" {
+  metric      = datadog_logs_metric.smart_plug["current"].name
+  type        = "distribution"
+  unit        = "ampere"
+  description = "Current drawn through the smart plug"
+}
+
+resource "datadog_metric_metadata" "smart_plug_energy_metadata" {
+  metric      = datadog_logs_metric.smart_plug["energy"].name
+  type        = "distribution"
+  description = "Total energy used through the smart plug, in kWh"
 }
 
 # Home Monitor Metric Metadata

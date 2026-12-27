@@ -191,6 +191,16 @@ The plugin will read temperature and humidity from each configured DHT22 sensor 
 
 **Note**: The DHT22 plugin requires the `node-dht-sensor` package and appropriate GPIO permissions. On Linux, you may need to run with sudo or configure GPIO permissions.
 
+### Onvis Smart Plug Plugin
+- `ONVIS_PLUGS`: JSON list with a name for each plug
+
+Example configuration:
+```json
+ONVIS_PLUGS=["Washing Machine","TV"]
+```
+
+The plugin reads Onvis smart plugs with an energy meter over Matter. See the "Onvis Smart Plug Pairing" section below.
+
 ### Philips TV Pairing
 
 Before using the Philips TV plugin, you need to pair with your TV to obtain the device ID and authentication key:
@@ -204,6 +214,25 @@ Before using the Philips TV plugin, you need to pair with your TV to obtain the 
 4. Enter the PIN code when prompted
 5. The script will display your `PHILIPS_TV_DEVICE_ID` and `PHILIPS_TV_AUTH_KEY`
 6. Add these to your `.env` file along with the `PHILIPS_TV_HOST`
+
+### Onvis Smart Plug Pairing
+
+The plug uses Matter over Thread. The plugin doesn't need a Thread radio, but the plug has to be on your network already, through a Thread border router (HomePod, Apple TV 4K, Google Nest Hub...):
+
+1. Add the plug to Apple Home, Google Home or another Matter app. It keeps working there: the plugin is added as a second controller.
+2. If the service is running, stop it: `sudo systemctl stop raspberry-home-monitor`
+3. In that app, turn on pairing mode for the plug to get a new setup code (in Apple Home: accessory settings > Turn On Pairing Mode). The code printed on the plug only works for the first app.
+4. Run the setup as the same user as the service, and enter the code when prompted:
+   ```bash
+   raspberry-home-monitor --env ~/.path/to/.env --setup --plugin onvis-plug
+   ```
+5. Start the service again: `sudo systemctl start raspberry-home-monitor`
+
+To add a plug later, add its name to `ONVIS_PLUGS` and run the setup again: plugs that are already paired are skipped. The pairing is stored by name, so a renamed plug has to be paired again.
+
+The pairing keys are stored in the `matter` directory next to the plugin store. `--clear-store --plugin onvis-plug` deletes them, and all the plugs then have to be paired again.
+
+If the plug can't be found or read, see [Matter Device Not Reachable](#matter-device-not-reachable).
 
 ## How It Works
 
@@ -252,6 +281,7 @@ raspberry-home-monitor --env ~/.path/to/.env
 | **Balay Dishwasher**  | Home Connect appliances   | Program status, remaining time         |
 | **Fast SpeedTest**    | Internet speed monitoring | Download speed                         |
 | **Huawei Router**     | Router statistics         | Connection status, bandwidth usage     |
+| **Onvis Smart Plug**  | Matter energy metering    | On/off state, power, voltage, current, energy |
 | **Transmission**      | BitTorrent client         | Active torrents, download/upload rates |
 
 ## Development
@@ -528,6 +558,22 @@ Once registered in `src/plugins/index.mts`, your plugin is executed when the app
 1. Remove stored tokens: `raspberry-home-monitor --clear-store --plugin balay-dishwasher`
 2. Run setup: `raspberry-home-monitor --setup --plugin balay-dishwasher`
 3. Follow the authentication prompts
+
+#### Matter Device Not Reachable
+
+**Problem**: The Onvis plug can't be paired, or `Failed to read` errors are logged for it
+
+**Solution**: The machine talks to the plug over IPv6, through the Thread border router. Check that:
+
+1. The machine is on the same network (not a guest network or another VLAN) as the border router, and has an IPv6 address: `ip -6 addr`
+2. It accepts the route to the Thread network announced by the border router. `ip -6 route` should list a `/64` route starting with `fd` via a `fe80::` address. If it doesn't, and the network isn't managed by NetworkManager, let the kernel accept it (replace `eth0` with `wlan0` on Wi-Fi) and wait a few minutes:
+   ```bash
+   printf 'net.ipv6.conf.eth0.accept_ra=1\nnet.ipv6.conf.eth0.accept_ra_rt_info_max_plen=64\n' | sudo tee /etc/sysctl.d/90-thread.conf
+   sudo sysctl --system
+   ```
+3. The setup code is recent: it expires a few minutes after pairing mode is turned on
+
+See also the [matter.js troubleshooting guide](https://github.com/matter-js/matter.js/blob/main/docs/TROUBLESHOOTING.md).
 
 ## Contributing
 
