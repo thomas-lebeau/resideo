@@ -9,7 +9,7 @@ import { args } from "./args.mts";
 
 dotenv.config({
   // dotenv keeps the first value it sees. Load later files first, after the shell.
-  path: args.values.env.toReversed(),
+  path: [...args.values.env].reverse(),
   quiet: true,
 });
 
