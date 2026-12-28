@@ -1,6 +1,8 @@
 import { rmSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
+import type { Fabric, NodeDiscoveryType } from "@matter/main/protocol";
+import type { NodeId } from "@matter/main/types";
 import type { CommissioningController } from "@project-chip/matter.js";
 import { STORE_DIRECTORY } from "../utils/store.mts";
 import { lazyImport } from "./lazyImport.mts";
@@ -41,6 +43,7 @@ const CONTROLLER_ID = "matter";
 // Shown by the other ecosystems in the list of services the device is linked to
 const FABRIC_LABEL = "Raspberry Home Monitor";
 const DISCOVERY_TIMEOUT_SECONDS = 60;
+const REDISCOVERY_TIMEOUT_SECONDS = 5;
 // A lost device is searched for much longer than this by matter.js
 const READ_TIMEOUT = 30_000;
 
@@ -72,8 +75,9 @@ export async function parsePairingCode(pairingCode: string) {
     };
   }
 
-  const { passcode, shortDiscriminator } =
-    matter.ManualPairingCodeCodec.decode(code.replace(/[\s-]/g, ""));
+  const { passcode, shortDiscriminator } = matter.ManualPairingCodeCodec.decode(
+    code.replace(/[\s-]/g, ""),
+  );
 
   if (shortDiscriminator === undefined) {
     throw new Error("Invalid Matter pairing code");
@@ -92,7 +96,7 @@ let controllerPromise: Promise<CommissioningController> | undefined;
  */
 function assertIPv6(): void {
   const hasIPv6 = Object.values(networkInterfaces()).some((addresses) =>
-    addresses?.some(({ family, internal }) => family === "IPv6" && !internal)
+    addresses?.some(({ family, internal }) => family === "IPv6" && !internal),
   );
 
   if (!hasIPv6) {
@@ -150,14 +154,42 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       promise,
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new Error(`Matter device did not answer within ${ms}ms`)),
-          ms
+          () =>
+            reject(new Error(`Matter device did not answer within ${ms}ms`)),
+          ms,
         );
       }),
     ]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Whether the device is announced at another address than the last known one. */
+async function hasMoved(
+  controller: CommissioningController,
+  nodeId: NodeId,
+): Promise<boolean> {
+  const { Environment, MdnsService } = await loadMatter();
+  const { operationalId } = controller.paseCommissionerConfig.fabricData;
+  const device = await Environment.default
+    .get(MdnsService)
+    // Only the operational id of the fabric is used
+    .scanner.findOperationalDevice(
+      { operationalId } as Fabric,
+      nodeId,
+      REDISCOVERY_TIMEOUT_SECONDS,
+    );
+  const lastAddress = controller
+    .getCommissionedNodesDetails()
+    .find((node) => node.nodeId === nodeId)?.operationalAddress;
+
+  return (
+    device !== undefined &&
+    !device.addresses.some(
+      ({ ip, port }) => `udp://[${ip}]:${port}` === lastAddress,
+    )
+  );
 }
 
 export const matterClient: MatterClient = {
@@ -185,23 +217,38 @@ export const matterClient: MatterClient = {
           timeoutSeconds: DISCOVERY_TIMEOUT_SECONDS,
         },
       },
-      { connectNodeAfterCommissioning: false }
+      { connectNodeAfterCommissioning: false },
     );
 
     return nodeId.toString();
   },
 
   async read(nodeId, clusterIds) {
-    const { NodeId, ClusterId } = await loadMatter();
+    const { NodeId, ClusterId, NodeDiscoveryType } = await loadMatter();
     const controller = await getController();
+    const id = NodeId(BigInt(nodeId));
 
-    const readAttributes = async () => {
+    const connect = (discoveryType: NodeDiscoveryType) =>
       // Without `forcedConnection`, a device that was offline for a while is
       // reported as unreachable forever, even once it's back.
-      const client = await controller.createInteractionClient(
-        NodeId(BigInt(nodeId)),
-        undefined,
-        { forcedConnection: true }
+      controller.createInteractionClient(id, discoveryType, {
+        forcedConnection: true,
+      });
+
+    const readAttributes = async () => {
+      // By default matter.js waits for the device to be discovered, and only
+      // tries its last address after 10 minutes. Some border routers don't
+      // answer the discovery queries, so the last address has to come first.
+      const client = await connect(NodeDiscoveryType.None).catch(
+        async (error) => {
+          // That wait also blocks the next reads, so only start it for a device
+          // that has moved: matter.js then uses the new address right away.
+          if (await hasMoved(controller, id)) {
+            return connect(NodeDiscoveryType.FullDiscovery);
+          }
+
+          throw error;
+        },
       );
 
       return client.getMultipleAttributes({
