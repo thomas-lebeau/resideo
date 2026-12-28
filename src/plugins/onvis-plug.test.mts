@@ -30,6 +30,7 @@ function attribute(
 function createPlugin(devices: Record<string, MatterAttribute[] | Error>) {
   const logs: string[] = [];
   const matter: MatterClient = {
+    listen: async () => {},
     pair: async () => "1",
     read: async (nodeId) => {
       const device = devices[nodeId];

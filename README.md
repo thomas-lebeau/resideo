@@ -221,11 +221,11 @@ The plug uses Matter over Thread. The plugin doesn't need a Thread radio, but th
 
 1. Add the plug to Apple Home, Google Home or another Matter app. It keeps working there: the plugin is added as a second controller.
 2. If the service is running, stop it: `sudo systemctl stop raspberry-home-monitor`
-3. In that app, turn on pairing mode for the plug to get a new setup code (in Apple Home: accessory settings > Turn On Pairing Mode). The code printed on the plug only works for the first app.
-4. Run the setup as the same user as the service, and enter the code when prompted:
+3. Run the setup as the same user as the service:
    ```bash
    raspberry-home-monitor --env ~/.path/to/.env --setup --plugin onvis-plug
    ```
+4. Once it asks for the setup code, turn on pairing mode for the plug in that app to get a new one (in Apple Home: accessory settings > Turn On Pairing Mode), and enter it. The order matters: some border routers only announce the plug at that moment. The code printed on the plug only works for the first app.
 5. Start the service again: `sudo systemctl start raspberry-home-monitor`
 
 To add a plug later, add its name to `ONVIS_PLUGS` and run the setup again: plugs that are already paired are skipped. The pairing is stored by name, so a renamed plug has to be paired again.

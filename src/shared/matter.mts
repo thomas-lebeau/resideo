@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { CommissioningController } from "@project-chip/matter.js";
 import { STORE_DIRECTORY } from "../utils/store.mts";
 import { lazyImport } from "./lazyImport.mts";
+import { completeAnnouncements } from "./mdnsAddresses.mts";
 
 /**
  * Minimal Matter controller, to read devices that are already on the network
@@ -21,6 +22,11 @@ export type MatterAttribute = {
 };
 
 export interface MatterClient {
+  /**
+   * Starts listening for devices. Call it before pairing mode is turned on: some
+   * border routers only announce the device at that moment.
+   */
+  listen(): Promise<void>;
   /** Pairs a device from its setup code and returns its node id. */
   pair(pairingCode: string): Promise<string>;
   /** Reads all the attributes of the given clusters, on every endpoint. */
@@ -105,7 +111,15 @@ async function startController(): Promise<CommissioningController> {
   environment.vars.set("runtime.signals", false);
   environment.vars.set("runtime.exitcode", false);
   environment.vars.set("storage.path", STORE_DIRECTORY);
-  Logger.level = process.env.LOG_LEVEL === "7" ? LogLevel.INFO : LogLevel.FATAL;
+
+  if (process.env.LOG_LEVEL === "7") {
+    Logger.level = LogLevel.INFO;
+    Logger.facilityLevels = { MdnsScanner: LogLevel.DEBUG };
+  } else {
+    Logger.level = LogLevel.FATAL;
+  }
+
+  completeAnnouncements(matter, environment.get(matter.Network));
 
   const controller = new matter.CommissioningController({
     environment: { environment, id: CONTROLLER_ID },
@@ -147,6 +161,10 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export const matterClient: MatterClient = {
+  async listen() {
+    await getController();
+  },
+
   async pair(pairingCode) {
     const matter = await loadMatter();
     const { passcode, identifierData } = await parsePairingCode(pairingCode);

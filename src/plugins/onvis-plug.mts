@@ -60,8 +60,9 @@ export class OnvisPlug extends AbstractPlugin<SmartPlug, typeof CONFIG> {
           continue;
         }
 
+        await this.matter.listen();
         this.logger.prompt(
-          `Pairing "${name}". Turn on pairing mode for the plug in the app it was added to (e.g. Apple Home) to get a setup code.`
+          `Pairing "${name}". Now turn on pairing mode for the plug in the app it was added to (e.g. Apple Home) to get a new setup code. If it was already on, turn it off and on again.`
         );
         const code = await rl.question("Setup code: ");
         this.logger.prompt("Pairing, this can take a minute...");
