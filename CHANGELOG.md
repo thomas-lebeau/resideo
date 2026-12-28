@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.4.0](https://github.com/thomas-lebeau/resideo/compare/v4.3.0...v4.4.0) (2026-12-28)
+
+
+### Features
+
+* monitor Onvis smart plugs over Matter ([#173](https://github.com/thomas-lebeau/resideo/issues/173)) ([0d8b257](https://github.com/thomas-lebeau/resideo/commit/0d8b2576c027dbed822e821d8b5cab8845e4af40))
+* report Philips Hue rooms and zones ([#169](https://github.com/thomas-lebeau/resideo/issues/169)) ([339d485](https://github.com/thomas-lebeau/resideo/commit/339d485d00441bec63e8c1678d33837a43d70b46))
+
 ## [4.3.0](https://github.com/thomas-lebeau/resideo/compare/v4.2.0...v4.3.0) (2026-12-20)
 
 
