@@ -566,11 +566,11 @@ Once registered in `src/plugins/index.mts`, your plugin is executed when the app
 **Solution**: The machine talks to the plug over IPv6, through the Thread border router. Check that:
 
 1. The machine is on the same network (not a guest network or another VLAN) as the border router, and has an IPv6 address: `ip -6 addr`
-2. It accepts the route to the Thread network announced by the border router. `ip -6 route` should list a `/64` route starting with `fd` via a `fe80::` address. If it doesn't, and the network isn't managed by NetworkManager, let the kernel accept it (replace `eth0` with `wlan0` on Wi-Fi) and wait a few minutes:
+2. It accepts the route to the Thread network announced by the border router. `ip -6 route` should list a `/64` route starting with `fd` via a `fe80::` address. Without it, pairing fails with `ENETUNREACH`. If it's missing, and the network isn't managed by NetworkManager (`systemctl is-active NetworkManager`), let the kernel accept it (replace `eth0` with `wlan0` on Wi-Fi):
    ```bash
-   printf 'net.ipv6.conf.eth0.accept_ra=1\nnet.ipv6.conf.eth0.accept_ra_rt_info_max_plen=64\n' | sudo tee /etc/sysctl.d/90-thread.conf
-   sudo sysctl --system
+   printf 'net.ipv6.conf.eth0.accept_ra=2\nnet.ipv6.conf.eth0.accept_ra_rt_info_max_plen=64\n' | sudo tee /etc/sysctl.d/90-thread.conf
    ```
+   If `systemctl is-active dhcpcd` prints `active` (Raspberry Pi OS 11 and earlier), also add `noipv6rs` below `interface eth0` in `/etc/dhcpcd.conf` (add that line at the end of the file if there is none). Otherwise `dhcpcd` handles the announcements itself, and ignores this route. Then reboot, and wait a few minutes for the route to appear.
 3. The setup code is recent: it expires a few minutes after pairing mode is turned on
 
 See also the [matter.js troubleshooting guide](https://github.com/matter-js/matter.js/blob/main/docs/TROUBLESHOOTING.md).
