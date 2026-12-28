@@ -116,7 +116,7 @@ async function startController(): Promise<CommissioningController> {
   environment.vars.set("runtime.exitcode", false);
   environment.vars.set("storage.path", STORE_DIRECTORY);
 
-  if (process.env.MATTER_LOGS === "1") {
+  if (process.env.LOG_LEVEL === "7") {
     Logger.level = LogLevel.INFO;
     Logger.facilityLevels = { MdnsScanner: LogLevel.DEBUG };
   } else {

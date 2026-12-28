@@ -193,7 +193,6 @@ The plugin will read temperature and humidity from each configured DHT22 sensor 
 
 ### Onvis Smart Plug Plugin
 - `ONVIS_PLUGS`: JSON list with a name for each plug
-- `MATTER_LOGS`: set to `1` to show the logs of matter.js in the console, to troubleshoot (optional)
 
 Example configuration:
 ```json
@@ -573,8 +572,6 @@ Once registered in `src/plugins/index.mts`, your plugin is executed when the app
    sudo sysctl --system
    ```
 3. The setup code is recent: it expires a few minutes after pairing mode is turned on
-
-To see what is found on the network, and each connection step, run it with the logs of matter.js: `MATTER_LOGS=1 raspberry-home-monitor --setup --plugin onvis-plug`.
 
 See also the [matter.js troubleshooting guide](https://github.com/matter-js/matter.js/blob/main/docs/TROUBLESHOOTING.md).
 
