@@ -247,15 +247,16 @@ describe("Datadis", () => {
     assert.equal(getState().next_run_at, NOW + 3 * HOUR);
   });
 
-  test("reports wrong credentials without retrying every minute", async () => {
-    const { plugin, getState } = createPlugin({
-      login: () =>
-        Response.json({ message: "Bad credentials" }, { status: 500 }),
-    });
+  for (const message of ["Bad credentials", "Data not found exception"]) {
+    test(`reports wrong credentials (${message}) without retrying every minute`, async () => {
+      const { plugin, getState } = createPlugin({
+        login: () => Response.json({ message }, { status: 500 }),
+      });
 
-    await assert.rejects(plugin.run(), /rejected DATADIS_USERNAME/);
-    assert.equal(getState().next_run_at, NOW + 3 * HOUR);
-  });
+      await assert.rejects(plugin.run(), /rejected DATADIS_USERNAME/);
+      assert.equal(getState().next_run_at, NOW + 3 * HOUR);
+    });
+  }
 
   test("ignores supplies that have ended", async () => {
     const { plugin, getMonths } = createPlugin({

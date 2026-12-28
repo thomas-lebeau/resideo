@@ -233,8 +233,8 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
     });
     const body = await response.text();
 
-    // Wrong credentials are answered with a 500
-    if (/bad credentials/i.test(body)) {
+    // Both are answered with a 500, the second one when the username is unknown
+    if (/bad credentials|data not found/i.test(body)) {
       throw new DatadisError(
         "Datadis rejected DATADIS_USERNAME or DATADIS_PASSWORD",
         response.status
