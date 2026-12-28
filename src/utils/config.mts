@@ -7,11 +7,18 @@ import {
 } from "./package.mts";
 import { args } from "./args.mts";
 
+const fileEnv: Record<string, string> = {};
+
 dotenv.config({
   path: args.values.env,
   quiet: true,
   override: true,
+  processEnv: fileEnv,
 });
+
+for (const [name, value] of Object.entries(fileEnv)) {
+  if (process.env[name] === undefined) process.env[name] = value;
+}
 
 export const config = {
   // when not defined at build time, this means we are running the code from the local git repository
