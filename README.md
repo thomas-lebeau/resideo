@@ -252,12 +252,12 @@ Datadis publishes readings a day or more late, and Datadog drops logs older than
    ```
 4. Restart the service: `sudo systemctl restart raspberry-home-monitor`
 
-The first run sends the last 12 months. After that, new readings are fetched once a day, because Datadis refuses the same query twice within 24 hours. This also applies to `--dry-run` and after `--clear-store`.
+The first run sends the last 12 months. After that, new readings are fetched once a day, because Datadis refuses the same query twice within 24 hours. This also applies to `--dry-run` and after `--clear-store`. When Datadis fails or doesn't answer, the plugin tries again an hour later. Run the setup again to retry immediately.
 
 The metric has these tags:
 - `supply`: the end of the CUPS
-- `fare`: the access tariff of the contract (e.g. `2.0td`)
-- `period`: the price period of the 2.0TD tariff, `punta` (high), `llano` (medium) or `valle` (low). It is worked out from the [official hours](https://www.boe.es/buscar/act.php?id=BOE-A-2020-1066), as Datadis doesn't provide it, and is only set for homes (up to 15 kW). Ceuta and Melilla have other hours, which are not supported.
+- `fare`: the access tariff, `2.0td`, which is the one of all homes up to 15 kW. Not set for larger supplies
+- `period`: the price period of the 2.0TD tariff, `punta` (high), `llano` (medium) or `valle` (low). It is worked out from the [official hours](https://www.boe.es/buscar/act.php?id=BOE-A-2020-1066), as Datadis doesn't provide it, and is only set along with `fare`. Ceuta and Melilla have other hours, which are not supported.
 
 To graph the consumption per day, use `sum:raspberry_home_monitor.electricity.consumption{*} by {supply}.rollup(sum, daily)`.
 

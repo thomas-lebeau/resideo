@@ -30,10 +30,6 @@ function curve(...timeCurve: unknown[]) {
   return () => Response.json({ timeCurve, distributorError: [] });
 }
 
-function contractDetail(...contract: unknown[]) {
-  return () => Response.json({ contract, distributorError: [] });
-}
-
 function status(code: number) {
   return () => new Response(null, { status: code });
 }
@@ -47,13 +43,13 @@ function createPlugin({
   months = {},
   supplies = [SUPPLY],
   login = () => new Response("token"),
-  contracts = contractDetail({ accessFare: "2.0TD", startDate: "2026/11/10" }),
+  suppliesTimeOut = false,
 }: {
   state?: State;
   months?: Record<string, () => Response>;
   supplies?: unknown[];
   login?: () => Response;
-  contracts?: () => Response;
+  suppliesTimeOut?: boolean;
 } = {}) {
   mock.method(Date, "now", () => NOW);
 
@@ -80,11 +76,11 @@ function createPlugin({
     }
 
     if (url.pathname.endsWith("/get-supplies-v2")) {
-      return Response.json({ supplies, distributorError: [] });
-    }
+      if (suppliesTimeOut) {
+        throw new DOMException("timeout", "TimeoutError");
+      }
 
-    if (url.pathname.endsWith("/get-contract-detail-v2")) {
-      return contracts();
+      return Response.json({ supplies, distributorError: [] });
     }
 
     return (months[url.searchParams.get("startDate") ?? ""] ?? curve())();
@@ -137,7 +133,7 @@ describe("Datadis", () => {
     assert.deepEqual(requests[1].init.headers, {
       Authorization: "Bearer token",
     });
-    assert.deepEqual(Object.fromEntries(requests[3].url.searchParams), {
+    assert.deepEqual(Object.fromEntries(requests[2].url.searchParams), {
       cups: CUPS,
       distributorCode: "2",
       startDate: "2026/11",
@@ -242,6 +238,24 @@ describe("Datadis", () => {
     assert.ok(Number(getState().next_run_at) > NOW + DAY);
   });
 
+  test("resumes after the months fetched before a failure", async () => {
+    const { plugin, submitMetric, errors } = createPlugin({
+      state: {
+        ready: true,
+        [`last_reading_at:${CUPS}`]: Date.parse("2026-11-30T22:00:00Z"),
+      },
+      months: {
+        "2026/11": status(429),
+        "2026/12": curve(reading("2026/12/26", "01:00", 1)),
+      },
+    });
+
+    await plugin.run();
+
+    assert.equal(submitMetric.mock.callCount(), 1);
+    assert.equal(errors.mock.callCount(), 0);
+  });
+
   test("keeps the cursor and retries later when Datadog fails", async () => {
     const { plugin, submitMetric, getState, errors } = createPlugin({
       months: { "2026/12": curve(reading("2026/12/26", "01:00", 1)) },
@@ -254,7 +268,7 @@ describe("Datadis", () => {
 
     assert.equal(errors.mock.callCount(), 1);
     assert.equal(getState()[`last_reading_at:${CUPS}`], undefined);
-    assert.equal(getState().next_run_at, NOW + 3 * HOUR);
+    assert.equal(getState().next_run_at, NOW + HOUR);
   });
 
   for (const message of ["Bad credentials", "Data not found exception"]) {
@@ -264,7 +278,7 @@ describe("Datadis", () => {
       });
 
       await assert.rejects(plugin.run(), /rejected DATADIS_USERNAME/);
-      assert.equal(getState().next_run_at, NOW + 3 * HOUR);
+      assert.equal(getState().next_run_at, NOW + HOUR);
     });
   }
 
@@ -279,16 +293,11 @@ describe("Datadis", () => {
 
   test("tags readings with the fare and period of their time", async () => {
     const { plugin, submitMetric } = createPlugin({
-      contracts: contractDetail(
-        { accessFare: "PEAJE 3.0 TD", startDate: "2026/12/22" },
-        { accessFare: "2.0TD", startDate: "2020/01/01" }
-      ),
       months: {
         "2026/12": curve(
           reading("2026/12/21", "10:00", 1), // Monday
           reading("2026/12/21", "11:00", 2),
-          reading("2026/12/21", "12:00", 3),
-          reading("2026/12/22", "11:00", 4)
+          reading("2026/12/21", "12:00", 3)
         ),
       },
     });
@@ -303,22 +312,44 @@ describe("Datadis", () => {
       [
         [[1], ["fare:2.0td", "period:llano"]],
         [[2, 3], ["fare:2.0td", "period:punta"]],
-        [[4], ["fare:3.0td", "period:punta"]],
       ]
     );
   });
 
-  test("sends nothing while the contract is unknown", async () => {
-    const { plugin, submitMetric, errors, getState } = createPlugin({
-      contracts: status(500),
-      months: { "2026/12": curve(reading("2026/12/26", "01:00", 1)) },
+  test("keeps the supplies, and works without refreshing them", async () => {
+    const months = { "2026/12": curve(reading("2026/12/26", "01:00", 1)) };
+    const first = createPlugin({ months });
+    await first.plugin.run();
+    const { supplies, supplies_at } = first.getState();
+    mock.restoreAll();
+
+    const recent = createPlugin({
+      state: { ready: true, supplies, supplies_at },
+      months,
     });
+    await recent.plugin.run();
+    assert.ok(
+      !recent.requests.some(({ url }) => url.pathname.endsWith("supplies-v2"))
+    );
+    assert.equal(recent.submitMetric.mock.callCount(), 1);
+    mock.restoreAll();
 
-    await plugin.run();
+    const stale = createPlugin({
+      state: { ready: true, supplies, supplies_at: NOW - 8 * DAY },
+      suppliesTimeOut: true,
+      months,
+    });
+    await stale.plugin.run();
+    assert.equal(stale.warnings.mock.callCount(), 1);
+    assert.equal(stale.submitMetric.mock.callCount(), 1);
+  });
 
-    assert.equal(submitMetric.mock.callCount(), 0);
-    assert.equal(errors.mock.callCount(), 1);
-    assert.equal(getState().next_run_at, NOW + 3 * HOUR);
+  test("names the request that timed out", async () => {
+    const { plugin } = createPlugin({ suppliesTimeOut: true });
+
+    await assert.rejects(plugin.run(), {
+      message: "Datadis did not answer /api-private/api/get-supplies-v2",
+    });
   });
 
   test("getPeriod follows the 2.0TD calendar", () => {

@@ -12,22 +12,13 @@ type Supply = {
   distributorCode: string;
   pointType: number;
   // YYYY/MM/DD, or empty when unknown (from) or still active (to)
-  validDateFrom?: string;
-  validDateTo?: string;
+  validDateFrom?: string | undefined;
+  validDateTo?: string | undefined;
 };
 
 type DistributorErrors = {
   distributorError?: Array<{ errorCode?: string; errorDescription?: string }>;
 };
-
-type Contract = {
-  // Access tariff, e.g. 2.0TD. The first version of the API had the typo
-  accessFare?: string;
-  accesFare?: string;
-  startDate?: string;
-};
-
-type ContractResponse = DistributorErrors & { contract?: Contract[] };
 
 type SuppliesResponse = DistributorErrors & { supplies?: Supply[] };
 
@@ -49,10 +40,11 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 // Datadis is slow, and a month of readings can take more than a minute
-const DATADIS_TIMEOUT = 120_000;
+const DATADIS_TIMEOUT = 180_000;
 // Datadis refuses (429) the same query twice within 24 hours
 const QUERY_INTERVAL = DAY + 5 * 60_000;
-const RETRY_INTERVAL = 3 * HOUR;
+const RETRY_INTERVAL = HOUR;
+const SUPPLIES_MAX_AGE = 7 * DAY;
 const HISTORY_MONTHS = 12;
 // Readings can be published out of order, or corrected afterwards
 const OVERLAP = 7 * DAY;
@@ -89,8 +81,9 @@ class DatadisError extends Error {
  * Datadog drops logs older than 18 hours, so readings are submitted as metric
  * points at the hour they were measured, instead of being returned as logs.
  *
- * The store holds `ready` (setup completed), `next_run_at`, and by CUPS
- * `last_reading_at:*` and `next_query_at:*`, all timestamps in ms.
+ * The store holds `ready` (setup completed), `supplies` (JSON) and when they
+ * were fetched, `next_run_at`, and by CUPS `last_reading_at:*` and
+ * `next_query_at:*`. All times are timestamps in ms.
  */
 export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
   static readonly description = "Electricity consumption in Spain (Datadis)";
@@ -107,7 +100,7 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
 
   override async setup(): Promise<void> {
     const token = await this.login();
-    const supplies = await this.getSupplies(token);
+    const supplies = getActive(await this.fetchSupplies(token));
 
     // The metric has to exist before historical values can be enabled for it.
     // The reading of the current hour will replace this point.
@@ -115,13 +108,11 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
 
     for (const supply of supplies) {
       this.logger.prompt(`Found supply ${getLabel(supply)}`);
-      await this.submit(supply, await this.getContracts(token, supply), [
-        { timestamp, value: 0 },
-      ]);
+      await this.submit(supply, [{ timestamp, value: 0 }]);
     }
 
     this.logger.prompt(
-      `Datadis publishes readings late, and Datadog drops late values by default. In Datadog, open Metrics > Catalog, select ${METRIC} (it can take a few minutes to appear), then Advanced > Configure > Enable historical metrics.`
+      `Datadis publishes readings late, and Datadog drops late values by default. In Datadog, open Metrics > Catalog, select ${METRIC} (it can take a few minutes to appear), then Advanced > Configure > Enable historical metrics.`,
     );
 
     const rl = createInterface({
@@ -135,7 +126,14 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
       rl.close();
     }
 
-    this.patchStore({ ready: true });
+    // Also lets a failed run be retried without waiting
+    this.patchStore({
+      ready: true,
+      next_run_at: 0,
+      ...Object.fromEntries(
+        supplies.map(({ cups }) => [`next_query_at:${cups}`, 0]),
+      ),
+    });
     this.logger.prompt("Datadis is set up.");
   }
 
@@ -149,6 +147,9 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
     }
 
     if (Number(next_run_at ?? 0) > now) {
+      this.logger.info(
+        `Next Datadis query at ${new Date(Number(next_run_at)).toLocaleString()}`,
+      );
       return;
     }
 
@@ -182,38 +183,29 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
   private async sync(
     token: string,
     supply: Supply,
-    now: number
+    now: number,
   ): Promise<number> {
     const label = getLabel(supply);
     const key = `last_reading_at:${supply.cups}`;
     const lastReadingAt = Number(this.store.get()?.[key] ?? 0);
     const from = lastReadingAt > 0 ? lastReadingAt - OVERLAP : 0;
     const months = getMonths(getFirstDay(supply, from, now), now);
-    let contracts: Contract[];
-
-    try {
-      contracts = await this.getContracts(token, supply);
-    } catch (error) {
-      // Readings sent without their tariff would be counted twice once it's known
-      this.logger.error(
-        new Error(`Failed to get the contract of ${label}`, { cause: error })
-      );
-      return isRateLimited(error) ? QUERY_INTERVAL : RETRY_INTERVAL;
-    }
+    const lastMonth =
+      lastReadingAt > 0 ? formatDay(lastReadingAt).slice(0, 7) : "";
 
     for (const month of months) {
       try {
-        const points = (
-          await this.getConsumption(token, supply, month)
-        ).filter(({ timestamp }) => timestamp >= from);
+        const points = (await this.getConsumption(token, supply, month)).filter(
+          ({ timestamp }) => timestamp >= from,
+        );
 
         if (points.length === 0) {
           continue;
         }
 
-        await this.submit(supply, contracts, points);
+        await this.submit(supply, points);
         this.logger.info(
-          `Submitted ${points.length} hourly readings of ${label} for ${month}`
+          `Submitted ${points.length} hourly readings of ${label} for ${month}`,
         );
 
         if (!this.isDryRun) {
@@ -222,6 +214,15 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
           this.patchStore({ [key]: Math.max(latest, previous) });
         }
       } catch (error) {
+        // Already fetched before a failure in the last 24 hours
+        if (
+          isRateLimited(error) &&
+          month <= lastMonth &&
+          month !== months.at(-1)
+        ) {
+          continue;
+        }
+
         // Some distributors always fail for the first month of a contract:
         // don't let a past month block the following ones
         if (
@@ -230,13 +231,13 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
           month !== months.at(-1)
         ) {
           this.logger.warn(
-            `Skipping readings of ${label} for ${month}: ${error.message}`
+            `Skipping readings of ${label} for ${month}: ${error.message}`,
           );
           continue;
         }
 
         this.logger.error(
-          new Error(`Failed to sync ${label} for ${month}`, { cause: error })
+          new Error(`Failed to sync ${label} for ${month}`, { cause: error }),
         );
         return isRateLimited(error) ? QUERY_INTERVAL : RETRY_INTERVAL;
       }
@@ -245,18 +246,14 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
     return QUERY_INTERVAL;
   }
 
-  private async submit(
-    supply: Supply,
-    contracts: Contract[],
-    points: MetricPoint[]
-  ): Promise<void> {
+  private async submit(supply: Supply, points: MetricPoint[]): Promise<void> {
     // Tags apply to all the points of a submission
     const groups = new Map<string, MetricPoint[]>();
 
     for (const point of points) {
       const tags = [
         `supply:${getLabel(supply)}`,
-        ...getTariffTags(supply, contracts, point.timestamp),
+        ...getTariffTags(supply, point.timestamp),
       ].join(",");
       groups.set(tags, [...(groups.get(tags) ?? []), point]);
     }
@@ -274,13 +271,12 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
    * @returns a bearer token, sent by Datadis as plain text
    */
   private async login(): Promise<string> {
-    const response = await fetch(`${BASE_URL}/nikola-auth/tokens/login`, {
+    const response = await request("/nikola-auth/tokens/login", {
       method: "POST",
       body: new URLSearchParams({
         username: this.config.DATADIS_USERNAME,
         password: this.config.DATADIS_PASSWORD,
       }),
-      signal: AbortSignal.timeout(DATADIS_TIMEOUT),
     });
     const body = await response.text();
 
@@ -288,14 +284,14 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
     if (/bad credentials|data not found/i.test(body)) {
       throw new DatadisError(
         "Datadis rejected DATADIS_USERNAME or DATADIS_PASSWORD",
-        response.status
+        response.status,
       );
     }
 
     if (!response.ok) {
       throw new DatadisError(
         `Datadis login failed, HTTP status: ${response.status}`,
-        response.status
+        response.status,
       );
     }
 
@@ -305,59 +301,75 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
   private async get<T extends DistributorErrors>(
     token: string,
     path: string,
-    params: Record<string, string> = {}
+    params: Record<string, string> = {},
   ): Promise<T> {
-    const response = await fetch(
-      `${BASE_URL}/api-private/api/${path}?${new URLSearchParams(params)}`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(DATADIS_TIMEOUT),
-      }
+    const response = await request(
+      `/api-private/api/${path}?${new URLSearchParams(params)}`,
+      { headers: { Authorization: `Bearer ${token}` } },
     );
 
     if (!response.ok) {
       throw new DatadisError(
         `HTTP error! status: ${response.status}`,
-        response.status
+        response.status,
       );
     }
 
     return (await response.json()) as T;
   }
 
+  /**
+   * Supplies rarely change, so they are kept in the store: Datadis sometimes
+   * leaves this request unanswered, which shouldn't hold back the readings.
+   */
   private async getSupplies(token: string): Promise<Supply[]> {
+    const { supplies, supplies_at } = this.store.get() ?? {};
+    const known =
+      typeof supplies === "string"
+        ? (JSON.parse(supplies) as Supply[])
+        : undefined;
+
+    if (known && Number(supplies_at) + SUPPLIES_MAX_AGE > Date.now()) {
+      return getActive(known);
+    }
+
+    try {
+      return getActive(await this.fetchSupplies(token));
+    } catch (error) {
+      if (!known) {
+        throw error;
+      }
+
+      this.logger.warn(
+        `Could not refresh the supplies, using the known ones: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return getActive(known);
+    }
+  }
+
+  private async fetchSupplies(token: string): Promise<Supply[]> {
     const response = await this.get<SuppliesResponse>(token, "get-supplies-v2");
-    const today = formatDay(Date.now());
-    const supplies = (response.supplies ?? []).filter(
-      ({ validDateTo }) => !validDateTo || validDateTo >= today
+    // The rest, such as the address, isn't needed
+    const supplies = (response.supplies ?? []).map(
+      ({ cups, distributorCode, pointType, validDateFrom, validDateTo }) => ({
+        cups,
+        distributorCode,
+        pointType,
+        validDateFrom,
+        validDateTo,
+      }),
     );
 
     if (supplies.length === 0) {
-      throw new DatadisError(
-        `No active supply found${describeErrors(response)}`,
-        200
-      );
+      throw new DatadisError(`No supply found${describeErrors(response)}`, 200);
     }
+
+    this.patchStore({
+      supplies: JSON.stringify(supplies),
+      supplies_at: Date.now(),
+    });
 
     return supplies;
-  }
-
-  private async getContracts(
-    token: string,
-    supply: Supply
-  ): Promise<Contract[]> {
-    const response = await this.get<ContractResponse>(
-      token,
-      "get-contract-detail-v2",
-      { cups: supply.cups, distributorCode: supply.distributorCode }
-    );
-    const contracts = response.contract ?? [];
-
-    if (contracts.length === 0) {
-      throw new DatadisError(`No contract${describeErrors(response)}`, 200);
-    }
-
-    return contracts;
   }
 
   /**
@@ -366,7 +378,7 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
   private async getConsumption(
     token: string,
     supply: Supply,
-    month: string
+    month: string,
   ): Promise<MetricPoint[]> {
     const response = await this.get<ConsumptionResponse>(
       token,
@@ -378,7 +390,7 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
         endDate: month,
         measurementType: "0", // hourly
         pointType: String(supply.pointType),
-      }
+      },
     );
     const readings = response.timeCurve ?? [];
 
@@ -397,6 +409,33 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
   }
 }
 
+async function request(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(`${BASE_URL}${path}`, {
+      ...init,
+      signal: AbortSignal.timeout(DATADIS_TIMEOUT),
+    });
+  } catch (error) {
+    // Without the query string: it has the CUPS
+    throw new Error(`Datadis did not answer ${path.split("?")[0]}`, {
+      cause: error,
+    });
+  }
+}
+
+function getActive(supplies: Supply[]): Supply[] {
+  const today = formatDay(Date.now());
+  const active = supplies.filter(
+    ({ validDateTo }) => !validDateTo || validDateTo >= today,
+  );
+
+  if (active.length === 0) {
+    throw new Error("No active supply found");
+  }
+
+  return active;
+}
+
 function isRateLimited(error: unknown): boolean {
   return error instanceof DatadisError && error.status === 429;
 }
@@ -408,7 +447,7 @@ function getLabel({ cups }: Supply): string {
 
 function describeErrors({ distributorError = [] }: DistributorErrors): string {
   const descriptions = distributorError.map(
-    ({ errorCode, errorDescription }) => errorDescription ?? errorCode
+    ({ errorCode, errorDescription }) => errorDescription ?? errorCode,
   );
 
   return descriptions.length > 0 ? `: ${descriptions.join(", ")}` : "";
@@ -456,29 +495,10 @@ export function getPeriod(timestamp: number): "punta" | "llano" | "valle" {
     : "llano";
 }
 
-function getTariffTags(
-  supply: Supply,
-  contracts: Contract[],
-  timestamp: number
-): string[] {
-  const day = formatDay(timestamp);
-  const byStartDate = [...contracts].sort((a, b) =>
-    (a.startDate ?? "").localeCompare(b.startDate ?? "")
-  );
-  const contract =
-    byStartDate.findLast(({ startDate = "" }) => startDate <= day) ??
-    byStartDate[0];
-  const fare = contract?.accessFare ?? contract?.accesFare;
-
-  return [
-    // Can come with a prefix, or as a longer description
-    ...(fare
-      ? [`fare:${(/\d\.\d\s?TD/i.exec(fare)?.[0] ?? fare).replaceAll(/[\s,]+/g, "").toLowerCase()}`]
-      : []),
-    ...(Number(supply.pointType) === HOME_POINT_TYPE
-      ? [`period:${getPeriod(timestamp)}`]
-      : []),
-  ];
+function getTariffTags({ pointType }: Supply, timestamp: number): string[] {
+  return Number(pointType) === HOME_POINT_TYPE
+    ? ["fare:2.0td", `period:${getPeriod(timestamp)}`]
+    : [];
 }
 
 function getFirstDay(supply: Supply, from: number, now: number): string {
