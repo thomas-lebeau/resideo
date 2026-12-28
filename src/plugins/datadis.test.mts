@@ -5,7 +5,7 @@ import type { MetricsClient } from "../shared/metrics.mts";
 process.env.DATADIS_USERNAME = "user";
 process.env.DATADIS_PASSWORD = "p&ss";
 
-const { Datadis, METRIC, toTimestamp } = await import("./datadis.mts");
+const { Datadis, getPeriod, METRIC, toTimestamp } = await import("./datadis.mts");
 
 type State = Record<string, string | number | boolean>;
 
@@ -30,6 +30,10 @@ function curve(...timeCurve: unknown[]) {
   return () => Response.json({ timeCurve, distributorError: [] });
 }
 
+function contractDetail(...contract: unknown[]) {
+  return () => Response.json({ contract, distributorError: [] });
+}
+
 function status(code: number) {
   return () => new Response(null, { status: code });
 }
@@ -43,11 +47,13 @@ function createPlugin({
   months = {},
   supplies = [SUPPLY],
   login = () => new Response("token"),
+  contracts = contractDetail({ accessFare: "2.0TD", startDate: "2026/11/10" }),
 }: {
   state?: State;
   months?: Record<string, () => Response>;
   supplies?: unknown[];
   login?: () => Response;
+  contracts?: () => Response;
 } = {}) {
   mock.method(Date, "now", () => NOW);
 
@@ -75,6 +81,10 @@ function createPlugin({
 
     if (url.pathname.endsWith("/get-supplies-v2")) {
       return Response.json({ supplies, distributorError: [] });
+    }
+
+    if (url.pathname.endsWith("/get-contract-detail-v2")) {
+      return contracts();
     }
 
     return (months[url.searchParams.get("startDate") ?? ""] ?? curve())();
@@ -119,7 +129,7 @@ describe("Datadis", () => {
             { timestamp: Date.parse("2026-12-25T23:00:00Z"), value: 0.1 },
             { timestamp: Date.parse("2026-12-26T22:00:00Z"), value: 0.2 },
           ],
-          ["supply:3456ab"],
+          ["supply:3456ab", "fare:2.0td", "period:valle"],
         ],
       ]
     );
@@ -127,7 +137,7 @@ describe("Datadis", () => {
     assert.deepEqual(requests[1].init.headers, {
       Authorization: "Bearer token",
     });
-    assert.deepEqual(Object.fromEntries(requests[2].url.searchParams), {
+    assert.deepEqual(Object.fromEntries(requests[3].url.searchParams), {
       cups: CUPS,
       distributorCode: "2",
       startDate: "2026/11",
@@ -265,6 +275,64 @@ describe("Datadis", () => {
 
     await assert.rejects(plugin.run(), /No active supply/);
     assert.deepEqual(getMonths(), []);
+  });
+
+  test("tags readings with the fare and period of their time", async () => {
+    const { plugin, submitMetric } = createPlugin({
+      contracts: contractDetail(
+        { accessFare: "PEAJE 3.0 TD", startDate: "2026/12/22" },
+        { accessFare: "2.0TD", startDate: "2020/01/01" }
+      ),
+      months: {
+        "2026/12": curve(
+          reading("2026/12/21", "10:00", 1), // Monday
+          reading("2026/12/21", "11:00", 2),
+          reading("2026/12/21", "12:00", 3),
+          reading("2026/12/22", "11:00", 4)
+        ),
+      },
+    });
+
+    await plugin.run();
+
+    assert.deepEqual(
+      submitMetric.mock.calls.map(({ arguments: [, points, tags] }) => [
+        points.map(({ value }) => value),
+        tags?.slice(1),
+      ]),
+      [
+        [[1], ["fare:2.0td", "period:llano"]],
+        [[2, 3], ["fare:2.0td", "period:punta"]],
+        [[4], ["fare:3.0td", "period:punta"]],
+      ]
+    );
+  });
+
+  test("sends nothing while the contract is unknown", async () => {
+    const { plugin, submitMetric, errors, getState } = createPlugin({
+      contracts: status(500),
+      months: { "2026/12": curve(reading("2026/12/26", "01:00", 1)) },
+    });
+
+    await plugin.run();
+
+    assert.equal(submitMetric.mock.callCount(), 0);
+    assert.equal(errors.mock.callCount(), 1);
+    assert.equal(getState().next_run_at, NOW + 3 * HOUR);
+  });
+
+  test("getPeriod follows the 2.0TD calendar", () => {
+    const period = (date: string, hour: number) =>
+      getPeriod(toTimestamp(date, hour + 1));
+    const day = Array.from({ length: 24 }, (_, hour) =>
+      period("2026/07/01", hour).charAt(0)
+    ).join("");
+
+    assert.equal(day, "vvvvvvvvllppppllllppppll");
+    assert.equal(period("2026/12/26", 12), "valle"); // Saturday
+    assert.equal(period("2026/12/27", 12), "valle"); // Sunday
+    assert.equal(period("2026/12/08", 12), "valle"); // Holiday
+    assert.equal(period("2026/04/03", 12), "punta"); // Good Friday, movable
   });
 
   test("toTimestamp follows Spanish time and clock changes", () => {

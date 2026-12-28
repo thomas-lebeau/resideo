@@ -20,6 +20,15 @@ type DistributorErrors = {
   distributorError?: Array<{ errorCode?: string; errorDescription?: string }>;
 };
 
+type Contract = {
+  // Access tariff, e.g. 2.0TD. The first version of the API had the typo
+  accessFare?: string;
+  accesFare?: string;
+  startDate?: string;
+};
+
+type ContractResponse = DistributorErrors & { contract?: Contract[] };
+
 type SuppliesResponse = DistributorErrors & { supplies?: Supply[] };
 
 type ConsumptionResponse = DistributorErrors & {
@@ -47,6 +56,23 @@ const RETRY_INTERVAL = 3 * HOUR;
 const HISTORY_MONTHS = 12;
 // Readings can be published out of order, or corrected afterwards
 const OVERLAP = 7 * DAY;
+
+// Up to 15 kW, i.e. homes: always on the 2.0TD tariff
+const HOME_POINT_TYPE = 5;
+
+// National holidays with a fixed date (MM/DD) are off-peak all day, the movable
+// ones (Good Friday) and those that regions can replace are not
+const HOLIDAYS = new Set([
+  "01/01",
+  "01/06",
+  "05/01",
+  "08/15",
+  "10/12",
+  "11/01",
+  "12/06",
+  "12/08",
+  "12/25",
+]);
 
 class DatadisError extends Error {
   override name = "DatadisError";
@@ -89,7 +115,9 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
 
     for (const supply of supplies) {
       this.logger.prompt(`Found supply ${getLabel(supply)}`);
-      await this.submit(supply, [{ timestamp, value: 0 }]);
+      await this.submit(supply, await this.getContracts(token, supply), [
+        { timestamp, value: 0 },
+      ]);
     }
 
     this.logger.prompt(
@@ -161,6 +189,17 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
     const lastReadingAt = Number(this.store.get()?.[key] ?? 0);
     const from = lastReadingAt > 0 ? lastReadingAt - OVERLAP : 0;
     const months = getMonths(getFirstDay(supply, from, now), now);
+    let contracts: Contract[];
+
+    try {
+      contracts = await this.getContracts(token, supply);
+    } catch (error) {
+      // Readings sent without their tariff would be counted twice once it's known
+      this.logger.error(
+        new Error(`Failed to get the contract of ${label}`, { cause: error })
+      );
+      return isRateLimited(error) ? QUERY_INTERVAL : RETRY_INTERVAL;
+    }
 
     for (const month of months) {
       try {
@@ -172,7 +211,7 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
           continue;
         }
 
-        await this.submit(supply, points);
+        await this.submit(supply, contracts, points);
         this.logger.info(
           `Submitted ${points.length} hourly readings of ${label} for ${month}`
         );
@@ -183,14 +222,11 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
           this.patchStore({ [key]: Math.max(latest, previous) });
         }
       } catch (error) {
-        const isRateLimited =
-          error instanceof DatadisError && error.status === 429;
-
         // Some distributors always fail for the first month of a contract:
         // don't let a past month block the following ones
         if (
           error instanceof DatadisError &&
-          !isRateLimited &&
+          !isRateLimited(error) &&
           month !== months.at(-1)
         ) {
           this.logger.warn(
@@ -202,17 +238,32 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
         this.logger.error(
           new Error(`Failed to sync ${label} for ${month}`, { cause: error })
         );
-        return isRateLimited ? QUERY_INTERVAL : RETRY_INTERVAL;
+        return isRateLimited(error) ? QUERY_INTERVAL : RETRY_INTERVAL;
       }
     }
 
     return QUERY_INTERVAL;
   }
 
-  private async submit(supply: Supply, points: MetricPoint[]): Promise<void> {
-    await this.metrics.submitMetric(METRIC, points, [
-      `supply:${getLabel(supply)}`,
-    ]);
+  private async submit(
+    supply: Supply,
+    contracts: Contract[],
+    points: MetricPoint[]
+  ): Promise<void> {
+    // Tags apply to all the points of a submission
+    const groups = new Map<string, MetricPoint[]>();
+
+    for (const point of points) {
+      const tags = [
+        `supply:${getLabel(supply)}`,
+        ...getTariffTags(supply, contracts, point.timestamp),
+      ].join(",");
+      groups.set(tags, [...(groups.get(tags) ?? []), point]);
+    }
+
+    for (const [tags, group] of Array.from(groups)) {
+      await this.metrics.submitMetric(METRIC, group, tags.split(","));
+    }
   }
 
   private patchStore(values: Record<string, string | number | boolean>): void {
@@ -291,6 +342,24 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
     return supplies;
   }
 
+  private async getContracts(
+    token: string,
+    supply: Supply
+  ): Promise<Contract[]> {
+    const response = await this.get<ContractResponse>(
+      token,
+      "get-contract-detail-v2",
+      { cups: supply.cups, distributorCode: supply.distributorCode }
+    );
+    const contracts = response.contract ?? [];
+
+    if (contracts.length === 0) {
+      throw new DatadisError(`No contract${describeErrors(response)}`, 200);
+    }
+
+    return contracts;
+  }
+
   /**
    * @param month - YYYY/MM
    */
@@ -328,6 +397,10 @@ export class Datadis extends AbstractPlugin<Other, typeof CONFIG> {
   }
 }
 
+function isRateLimited(error: unknown): boolean {
+  return error instanceof DatadisError && error.status === 429;
+}
+
 /** The CUPS identifies a home, so only its end leaves the machine. */
 function getLabel({ cups }: Supply): string {
   return cups.trim().slice(-6).toLowerCase();
@@ -357,6 +430,55 @@ const hourFormat = new Intl.DateTimeFormat("en-GB", {
 /** YYYY/MM/DD in Spain */
 function formatDay(timestamp: number): string {
   return dayFormat.format(timestamp).replaceAll("-", "/");
+}
+
+/**
+ * Price period of the 2.0TD tariff: punta (high), llano (medium) or valle (low).
+ * Ceuta and Melilla have other hours, which are not supported.
+ * @see https://www.boe.es/buscar/act.php?id=BOE-A-2020-1066
+ */
+export function getPeriod(timestamp: number): "punta" | "llano" | "valle" {
+  const day = formatDay(timestamp);
+  const hour = Number(hourFormat.format(timestamp));
+  const weekday = new Date(`${day.replaceAll("/", "-")}T00:00:00Z`).getUTCDay();
+
+  if (
+    hour < 8 ||
+    weekday === 0 ||
+    weekday === 6 ||
+    HOLIDAYS.has(day.slice(5))
+  ) {
+    return "valle";
+  }
+
+  return (hour >= 10 && hour < 14) || (hour >= 18 && hour < 22)
+    ? "punta"
+    : "llano";
+}
+
+function getTariffTags(
+  supply: Supply,
+  contracts: Contract[],
+  timestamp: number
+): string[] {
+  const day = formatDay(timestamp);
+  const byStartDate = [...contracts].sort((a, b) =>
+    (a.startDate ?? "").localeCompare(b.startDate ?? "")
+  );
+  const contract =
+    byStartDate.findLast(({ startDate = "" }) => startDate <= day) ??
+    byStartDate[0];
+  const fare = contract?.accessFare ?? contract?.accesFare;
+
+  return [
+    // Can come with a prefix, or as a longer description
+    ...(fare
+      ? [`fare:${(/\d\.\d\s?TD/i.exec(fare)?.[0] ?? fare).replaceAll(/[\s,]+/g, "").toLowerCase()}`]
+      : []),
+    ...(Number(supply.pointType) === HOME_POINT_TYPE
+      ? [`period:${getPeriod(timestamp)}`]
+      : []),
+  ];
 }
 
 function getFirstDay(supply: Supply, from: number, now: number): string {
