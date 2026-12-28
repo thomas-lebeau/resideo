@@ -1,5 +1,6 @@
 import type { PluginConstructor } from "../shared/AbstractPlugin.mts";
 import { BalayDishwasher } from "./balay-dishwasher.mts";
+import { Datadis } from "./datadis.mts";
 import { DHT22 } from "./dht22.mts";
 import { FastSpeedTest } from "./fast-speed-test.mts";
 import { OnvisPlug } from "./onvis-plug.mts";
@@ -14,6 +15,7 @@ import { HomeMonitor } from "./home-monitor.mts";
 
 export const plugins: PluginConstructor[] = [
   BalayDishwasher as unknown as PluginConstructor, // yeah, I know!
+  Datadis,
   DHT22,
   FastSpeedTest,
   HomeMonitor,

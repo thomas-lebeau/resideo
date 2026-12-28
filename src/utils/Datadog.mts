@@ -38,6 +38,12 @@ type Log = {
 
 type RawLog = unknown;
 
+export type MetricPoint = {
+  /** In ms */
+  timestamp: number;
+  value: number;
+};
+
 type DatadogOptions = {
   /** Max number of logs kept in memory while Datadog is unreachable */
   maxQueueSize?: number;
@@ -81,6 +87,7 @@ export class Datadog {
   };
   private readonly site = process.env.DD_SITE || "datadoghq.com";
   private readonly intakeUrl = `https://http-intake.logs.${this.site}/api/v2/logs`;
+  private readonly metricsUrl = `https://api.${this.site}/api/v2/series`;
   private readonly searchUrl = `https://app.${this.site}/logs/livetail`;
   private readonly apiKey = process.env.DD_API_KEY;
   private readonly batch: Array<Log> = [];
@@ -197,6 +204,62 @@ export class Datadog {
       data.forEach((log) => this.batchLog(plugin, log));
     } else {
       this.batchLog(plugin, data);
+    }
+  }
+
+  /**
+   * Submit gauge points directly, for data that is too old to be sent as logs
+   * (dropped after 18 hours). Points older than 1 hour are only kept if
+   * historical metrics are enabled for the metric.
+   *
+   * Unlike `send()` nothing is queued: it throws when the submission fails, so
+   * the caller can retry.
+   * @see https://docs.datadoghq.com/api/latest/metrics/#submit-metrics
+   * @see https://docs.datadoghq.com/metrics/custom_metrics/historical_metrics/
+   */
+  async submitMetric(
+    metric: string,
+    points: Array<MetricPoint>,
+    tags: Array<string> = []
+  ): Promise<void> {
+    if (args.values["dry-run"]) {
+      logger.debug("Metric", { metric, points, tags });
+      logger.info(
+        `Dry run mode, skipping sending ${points.length} points of ${metric} to Datadog`
+      );
+      return;
+    }
+
+    if (!this.apiKey) {
+      throw new Error("DD_API_KEY is not set");
+    }
+
+    const response = await fetch(this.metricsUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "DD-API-KEY": this.apiKey,
+      },
+      body: JSON.stringify({
+        series: [
+          {
+            metric,
+            type: 3, // gauge
+            points: points.map(({ timestamp, value }) => ({
+              timestamp: Math.floor(timestamp / 1000),
+              value,
+            })),
+            tags: [`service:${config.PACKAGE_NAME}`, `env:${config.ENV}`, ...tags],
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(this.requestTimeout),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to submit ${metric} to Datadog`, {
+        cause: new Error(`HTTP error! status: ${response.status}`),
+      });
     }
   }
 

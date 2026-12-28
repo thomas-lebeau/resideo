@@ -159,6 +159,12 @@ To get these credentials:
 
 Tokens are stored in the plugin store, a JSON file in the OS config directory managed by [`conf`](https://github.com/sindresorhus/conf) (e.g. `~/.config/raspberry-home-monitor-nodejs/config.json` on Linux), and are refreshed automatically. You don't need to manually manage refresh tokens.
 
+### Datadis Plugin
+- `DATADIS_USERNAME`: Your [Datadis](https://datadis.es/) username (NIF/NIE)
+- `DATADIS_PASSWORD`: Your Datadis password
+
+The plugin reads the hourly electricity consumption of your home in Spain, as measured by your distributor's meter. See the "Datadis Setup" section below.
+
 ### ThermoBeacon Plugin
 - `THERMOBEACON_DEVICES`: JSON object mapping MAC addresses to device names
 
@@ -234,6 +240,27 @@ The pairing keys are stored in the `matter` directory next to the plugin store. 
 
 If the plug can't be found or read, see [Matter Device Not Reachable](#matter-device-not-reachable).
 
+### Datadis Setup
+
+Datadis publishes readings a day or more late, and Datadog drops logs older than 18 hours. The plugin therefore sends the readings straight to the `raspberry_home_monitor.electricity.consumption` metric (kWh per hour), at the hour they were measured. Datadog only keeps them if [historical metrics](https://docs.datadoghq.com/metrics/custom_metrics/historical_metrics/) are enabled for that metric:
+
+1. Create an account on [datadis.es](https://datadis.es/), and check that your consumption is visible there
+2. Add `DATADIS_USERNAME` and `DATADIS_PASSWORD` to your `.env` file
+3. Run the setup as the same user as the service, and follow the instructions to enable historical metrics:
+   ```bash
+   raspberry-home-monitor --env ~/.path/to/.env --setup --plugin datadis
+   ```
+4. Restart the service: `sudo systemctl restart raspberry-home-monitor`
+
+The first run sends the last 12 months. After that, new readings are fetched once a day, because Datadis refuses the same query twice within 24 hours. This also applies to `--dry-run` and after `--clear-store`. When Datadis fails or doesn't answer, the plugin tries again an hour later. Run the setup again to retry immediately.
+
+The metric has these tags:
+- `supply`: the end of the CUPS
+- `fare`: the access tariff, `2.0td`, which is the one of all homes up to 15 kW. Not set for larger supplies
+- `period`: the price period of the 2.0TD tariff, `punta` (high), `llano` (medium) or `valle` (low). It is worked out from the [official hours](https://www.boe.es/buscar/act.php?id=BOE-A-2020-1066), as Datadis doesn't provide it, and is only set along with `fare`. Ceuta and Melilla have other hours, which are not supported.
+
+To graph the consumption per day, use `sum:raspberry_home_monitor.electricity.consumption{*} by {supply}.rollup(sum, daily)`.
+
 ## How It Works
 
 The application uses a plugin-based architecture:
@@ -279,6 +306,7 @@ raspberry-home-monitor --env ~/.path/to/.env
 | **ThermoBeacon**      | BLE temperature sensors   | Temperature, humidity, battery         |
 | **DHT22**             | GPIO temperature sensor   | Temperature, humidity                  |
 | **Balay Dishwasher**  | Home Connect appliances   | Program status, remaining time         |
+| **Datadis**           | Electricity in Spain      | Hourly consumption                     |
 | **Fast SpeedTest**    | Internet speed monitoring | Download speed                         |
 | **Huawei Router**     | Router statistics         | Connection status, bandwidth usage     |
 | **Onvis Smart Plug**  | Matter energy metering    | On/off state, power, voltage, current, energy |

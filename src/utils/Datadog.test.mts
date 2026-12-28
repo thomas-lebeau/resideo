@@ -288,3 +288,46 @@ describe("Datadog without DD_API_KEY", () => {
     assert.equal(fetchMock.mock.callCount(), 0);
   });
 });
+
+describe("Datadog.submitMetric", () => {
+  afterEach(() => {
+    mock.restoreAll();
+  });
+
+  test("submits gauge points in seconds", async () => {
+    const fetchMock = mock.method(globalThis, "fetch", async () =>
+      Response.json({ errors: [] }, { status: 202 })
+    );
+
+    await new Datadog().submitMetric(
+      "my.metric",
+      [{ timestamp: 1_700_000_000_000, value: 0.5 }],
+      ["supply:a"]
+    );
+
+    const [url, init] = fetchMock.mock.calls[0]
+      .arguments as unknown as [string, RequestInit];
+    const { series } = JSON.parse(String(init.body));
+
+    assert.match(url, /^https:\/\/api\..+\/api\/v2\/series$/);
+    assert.equal(series[0].metric, "my.metric");
+    assert.equal(series[0].type, 3);
+    assert.deepEqual(series[0].points, [
+      { timestamp: 1_700_000_000, value: 0.5 },
+    ]);
+    assert.ok(series[0].tags.includes("supply:a"));
+  });
+
+  test("throws when Datadog rejects the points", async () => {
+    mock.method(
+      globalThis,
+      "fetch",
+      async () => new Response(null, { status: 403 })
+    );
+
+    await assert.rejects(
+      new Datadog().submitMetric("my.metric", [{ timestamp: 0, value: 1 }]),
+      /Failed to submit my.metric/
+    );
+  });
+});
