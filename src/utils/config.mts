@@ -8,9 +8,9 @@ import {
 import { args } from "./args.mts";
 
 dotenv.config({
-  path: args.values.env,
+  // dotenv keeps the first value it sees. Load later files first, after the shell.
+  path: [...args.values.env].reverse(),
   quiet: true,
-  override: true,
 });
 
 export const config = {

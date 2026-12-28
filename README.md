@@ -256,7 +256,7 @@ raspberry-home-monitor --env ~/.path/to/.env
 
 ### Command-Line Options
 
-- `--env` `-e`: Specify an environment file (default: `.env`). Can be specified multiple times. Example: `raspberry-home-monitor --env ~/.path/to/.env`
+- `--env` `-e`: Specify an environment file (default: `.env`). Shell variables take precedence, even when empty. With `raspberry-home-monitor --env .env --env .env.local`, values in `.env.local` override those in `.env`.
 - `--plugin` `-p`: Run specific plugin(s) (default: `all`). Can be specified multiple times. Example: `raspberry-home-monitor --plugin resideo --plugin philips-hue`
 - `--list-plugins` `-l`: List available plugins
 - `--no-plugin` `-x`: Exclude specific plugin(s). Can be specified multiple times. Example: `raspberry-home-monitor --no-plugin fast-speed-test`. Applied after `--plugin`, so a plugin passed to both is excluded.
@@ -491,7 +491,7 @@ this.logger.error(error); // takes an Error, sent to Datadog with its stack trac
 this.logger.debug("Raw API response", { data });
 ```
 
-`warn` and `error` are also sent to Datadog. `debug` is only shown with `LOG_LEVEL=7` (set it in `.env`).
+`warn` and `error` are also sent to Datadog. `debug` is only shown with `LOG_LEVEL=7`.
 
 #### 8. Testing Your Plugin
 
@@ -504,11 +504,9 @@ npm run dev -- --plugin my-smart-device --dry-run
 # Run setup if needed
 npm run dev -- --setup --plugin my-smart-device
 
-# Run with debug logging (set LOG_LEVEL=7 in your .env first)
-npm run dev -- --plugin my-smart-device
+# Enable debug logging for this run
+LOG_LEVEL=7 npm run dev -- --plugin my-smart-device
 ```
-
-Values from the `.env` file override variables set in the shell, so `LOG_LEVEL=7 npm run dev` has no effect if `.env` already sets `LOG_LEVEL`.
 
 #### 9. Environment Variables
 
