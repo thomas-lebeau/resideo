@@ -159,6 +159,14 @@ To get these credentials:
 
 Tokens are stored in the plugin store, a JSON file in the OS config directory managed by [`conf`](https://github.com/sindresorhus/conf) (e.g. `~/.config/raspberry-home-monitor-nodejs/config.json` on Linux), and are refreshed automatically. You don't need to manually manage refresh tokens.
 
+### Enki Fan Plugin
+- `ENKI_EMAIL`: Email of your Enki account
+- `ENKI_PASSWORD`: Password of your Enki account
+
+Reads the Inspire ceiling fans (Siroco +, and probably Aruba + and Tokyo +) added to the Enki app from Leroy Merlin. Only the connected (Wi-Fi) versions work: Leroy Merlin also sells Siroco + fans that only have a radio remote.
+
+**Note**: Enki has no official public API. The plugin uses the same cloud service as the mobile app, so it needs internet access and could break when Enki changes it. If the login is rejected, the plugin doesn't try again until the service is restarted, so that the account doesn't get locked.
+
 ### ThermoBeacon Plugin
 - `THERMOBEACON_DEVICES`: JSON object mapping MAC addresses to device names
 
@@ -279,6 +287,7 @@ raspberry-home-monitor --env ~/.path/to/.env
 | **ThermoBeacon**      | BLE temperature sensors   | Temperature, humidity, battery         |
 | **DHT22**             | GPIO temperature sensor   | Temperature, humidity                  |
 | **Balay Dishwasher**  | Home Connect appliances   | Program status, remaining time         |
+| **Enki Fan**          | Inspire ceiling fans      | Fan state, speed, mode, light          |
 | **Fast SpeedTest**    | Internet speed monitoring | Download speed                         |
 | **Huawei Router**     | Router statistics         | Connection status, bandwidth usage     |
 | **Onvis Smart Plug**  | Matter energy metering    | On/off state, power, voltage, current, energy |
