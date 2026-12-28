@@ -17,6 +17,8 @@
   "license": "MIT",
   "dependencies": {
     "@abandonware/noble": "1.9.2-26",
+    "@matter/main": "0.15.6",
+    "@project-chip/matter.js": "0.15.6",
     "conf": "^15.0.2",
     "dotenv": "17.2.3",
     "eventsource": "^4.1.0",

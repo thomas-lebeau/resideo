@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import Conf from "conf";
 import { config } from "./config.mts";
 
@@ -5,6 +6,11 @@ const store = new Conf({
   projectName: config.PACKAGE_NAME,
   projectVersion: config.PACKAGE_VERSION,
 });
+
+/**
+ * Directory of the store file, for plugins that need to keep their own files.
+ */
+export const STORE_DIRECTORY = dirname(store.path);
 
 export class Store<
   T extends Record<string, string | number | boolean>,

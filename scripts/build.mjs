@@ -42,6 +42,10 @@ await build({
     "@abandonware/bluetooth-hci-socket",
     "ws", // Required by @abandonware/noble
     "node-dht-sensor",
+    // Large, and only needed by the Matter plugins: loaded lazily at runtime
+    "@matter/main",
+    "@matter/main/*",
+    "@project-chip/matter.js",
   ],
   banner: {
     js: `

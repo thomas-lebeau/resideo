@@ -23,3 +23,8 @@ updates:
       # armv7/arm64 releases are built and run on Node 18 (see scripts/build.mjs).
       - dependency-name: "undici"
         update-types: ["version-update:semver-major"]
+      # Same for matter.js: 0.16 and later need Node 20.19 or newer.
+      - dependency-name: "@matter/main"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "@project-chip/matter.js"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

@@ -2,6 +2,7 @@ import type { PluginConstructor } from "../shared/AbstractPlugin.mts";
 import { BalayDishwasher } from "./balay-dishwasher.mts";
 import { DHT22 } from "./dht22.mts";
 import { FastSpeedTest } from "./fast-speed-test.mts";
+import { OnvisPlug } from "./onvis-plug.mts";
 import { PhilipsHue } from "./philips-hue.mts";
 import { PhilipsTV } from "./philips-tv.mts";
 import { PlexMediaServer } from "./plex-media-server.mts";
@@ -17,6 +18,7 @@ export const plugins: PluginConstructor[] = [
   FastSpeedTest,
   HomeMonitor,
   HuaweiRouter,
+  OnvisPlug,
   PhilipsHue,
   PhilipsTV,
   PlexMediaServer,

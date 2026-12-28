@@ -26,5 +26,7 @@ test -f raspberry-home-monitor-update.timer
 # them loads their compiled `.node` binaries, which fails if a module is missing
 # from the archive or was built for another architecture or Node version.
 node -e 'require("node-dht-sensor"); require("@abandonware/bluetooth-hci-socket")'
+# Not native, but newer versions of matter.js need a newer Node than the arm releases.
+node -e 'import("@project-chip/matter.js").catch((error) => { console.error(error); process.exit(1); })'
 
 echo "Smoke test passed"
